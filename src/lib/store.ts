@@ -96,6 +96,8 @@ type State = {
   loadLikes: () => Promise<void>;
   toggleTrack: (id: string) => void;
   setAllTracks: (value: boolean) => void;
+  /// Replaces the selection with exactly these ids: "select all" inside a filter.
+  setSelected: (ids: string[]) => void;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   openFolder: () => Promise<void>;
@@ -551,6 +553,8 @@ export const useApp = create<State>((set, get) => ({
       }
       return { selected };
     }),
+
+  setSelected: (ids) => set({ selected: new Set(ids) }),
 
   setAllTracks: (value) =>
     set((current) => {

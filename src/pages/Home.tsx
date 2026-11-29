@@ -125,6 +125,7 @@ export default function Home() {
   const loadLikes = useApp((state) => state.loadLikes);
   const toggleTrack = useApp((state) => state.toggleTrack);
   const setAllTracks = useApp((state) => state.setAllTracks);
+  const setSelected = useApp((state) => state.setSelected);
   const start = useApp((state) => state.start);
   const stop = useApp((state) => state.stop);
   const queue = useApp((state) => state.queue);
@@ -140,6 +141,9 @@ export default function Home() {
   const [url, setUrl] = useState(settings?.lastUrl ?? "");
   const [hits, setHits] = useState<SearchResults | null>(null);
   const [searching, setSearching] = useState(false);
+  // Narrows the list that was just resolved: a hundred-track playlist is
+  // impossible to work with until a word filters it down.
+  const [listFilter, setListFilter] = useState("");
 
   // Search as the user types, with a pause: the catalogue endpoint is cheap but
   // not free, and a request per keystroke is how a search box gets rate limited.
@@ -204,6 +208,14 @@ export default function Home() {
       setSearching(false);
     }
   };
+
+  const visibleTracks = useMemo(() => {
+    const needle = listFilter.trim().toLowerCase();
+    if (!needle) return source?.tracks ?? [];
+    return (source?.tracks ?? []).filter((track) =>
+      [track.title, track.artist, track.album].join(" ").toLowerCase().includes(needle),
+    );
+  }, [source, listFilter]);
 
   const available = useMemo(
     () => source?.tracks.filter((track) => track.available).length ?? 0,
@@ -438,7 +450,13 @@ export default function Home() {
                 variant="text"
                 size="compact"
                 icon="select_all"
-                onClick={() => setAllTracks(true)}
+                onClick={() =>
+                  listFilter.trim()
+                    ? setSelected(
+                        visibleTracks.filter((track) => track.available).map((track) => track.id),
+                      )
+                    : setAllTracks(true)
+                }
               >
                 {t("home.selectAll")}
               </Button>
@@ -452,14 +470,29 @@ export default function Home() {
               </Button>
             </div>
 
+            <div className="library-toolbar">
+              <TextField
+                value={listFilter}
+                icon="search"
+                placeholder={t("home.filterPlaceholder")}
+                onChange={setListFilter}
+                quiet
+              />
+              {listFilter ? (
+                <span className="md-body-sm muted">
+                  {t("home.filterCount", { shown: visibleTracks.length, total: source.tracks.length })}
+                </span>
+              ) : null}
+            </div>
+
             <div className="selection-list">
-              {source.tracks.map((track, index) => {
+              {visibleTracks.map((track, index) => {
                 const checked = selected.has(track.id);
                 return (
                   <div
                     key={`${track.id}-${index}`}
                     className={`track-row ${track.available ? "" : "disabled"}`}
-                    style={{ ["--i" as string]: Math.min(index, 24) }}
+                    style={{ ["--i" as string]: Math.min(source.tracks.indexOf(track), 24) }}
                     onClick={() => track.available && toggleTrack(track.id)}
                   >
                     <Checkbox
@@ -468,7 +501,7 @@ export default function Home() {
                       label={track.title}
                       onChange={() => toggleTrack(track.id)}
                     />
-                    <span className="index">{index + 1}</span>
+                    <span className="index">{source.tracks.indexOf(track) + 1}</span>
                     <div className="grow stack" style={{ minWidth: 0 }}>
                       <span className="title truncate">{track.title}</span>
                       <span className="meta truncate">
