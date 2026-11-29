@@ -257,7 +257,8 @@ export default function SettingsPage() {
                 options={[
                   { value: 0, label: "AAC 64" },
                   { value: 1, label: "AAC 192" },
-                  { value: 2, label: "Lossless" },
+                  { value: 2, label: "MP3 320" },
+                  { value: 3, label: "FLAC" },
                 ]}
               />
             }
@@ -552,17 +553,19 @@ export default function SettingsPage() {
               />
             }
           />
-          <Row
-            name={t("set.mp3Copy")}
-            desc={t("set.mp3CopyDesc")}
-            control={
-              <Switch
-                checked={draft.mp3Copy}
-                label={t("set.mp3Copy")}
-                onChange={(value) => patch({ mp3Copy: value })}
-              />
-            }
-          />
+          {draft.writeM3u ? (
+            <Row
+              name={t("set.m3uFullOnly")}
+              desc={t("set.m3uFullOnlyDesc")}
+              control={
+                <Switch
+                  checked={draft.m3uFullOnly}
+                  label={t("set.m3uFullOnly")}
+                  onChange={(value) => patch({ m3uFullOnly: value })}
+                />
+              }
+            />
+          ) : null}
           <Row
             name={t("set.extendedTags")}
             desc={t("set.extendedTagsDesc")}

@@ -57,8 +57,15 @@ pub struct Settings {
     /// Write an `.m3u8` playlist for an album, a playlist or the likes list.
     /// A player wants a list of files, not a folder to walk.
     pub write_m3u: bool,
-    /// Also keep an MP3 copy at 320 kbit/s beside the original. The service has
-    /// no MP3 stream, so the file is decoded and encoded again.
+    /// Write an `.m3u8` only for a complete album or a whole discography: a
+    /// partial selection is a list of files, not a playlist.
+    pub m3u_full_only: bool,
+    /// Which numbering `quality` uses. 1 is the 1.4.3 scale (0 AAC 64,
+    /// 1 AAC 192, 2 MP3 320, 3 FLAC); 0 is the older one and is migrated on load.
+    pub quality_scale: u8,
+    /// The pre-1.4.3 "keep an MP3 copy" switch. Read once to move the choice
+    /// into `quality`, then never written again.
+    #[serde(rename = "mp3Copy", default, skip_serializing)]
     pub mp3_copy: bool,
     /// Write `explicit`, `label` and `composer` when the service provides them.
     pub extended_tags: bool,
@@ -73,7 +80,7 @@ impl Default for Settings {
             pattern_album: DEFAULT_PATTERN_ALBUM.into(),
             pattern_single: DEFAULT_PATTERN_SINGLE.into(),
             path_pattern: String::new(),
-            quality: 2,
+            quality: 3,
             skip_existing: true,
             embed_cover: true,
             cover_original: false,
@@ -97,6 +104,8 @@ impl Default for Settings {
             concurrent: 2,
             sidecar_cover: false,
             write_m3u: false,
+            m3u_full_only: true,
+            quality_scale: 1,
             mp3_copy: false,
             extended_tags: true,
         }
@@ -136,9 +145,28 @@ impl Settings {
         self.path_pattern.clear();
     }
 
-    pub fn sanitize(&mut self) {
-        if self.quality > 2 {
+    /// Moves a config written before the quality scale changed onto the new one.
+    ///
+    /// The old `2` meant lossless and `mp3_copy` meant "also write an MP3". On the
+    /// new scale `3` is FLAC and `2` is MP3 320, so leaving the number alone
+    /// would silently turn every existing library into MP3.
+    pub fn adopt_legacy_quality(&mut self) {
+        if self.quality_scale >= 1 {
+            return;
+        }
+        if self.quality >= 2 {
+            self.quality = 3;
+        }
+        if self.mp3_copy {
             self.quality = 2;
+        }
+        self.mp3_copy = false;
+        self.quality_scale = 1;
+    }
+
+    pub fn sanitize(&mut self) {
+        if self.quality > 3 {
+            self.quality = 3;
         }
         if !matches!(self.lyrics_format.as_str(), "none" | "text" | "lrc") {
             self.lyrics_format = "none".into();
@@ -387,6 +415,7 @@ pub fn load_settings() -> Settings {
         .unwrap_or_default();
     // The legacy value has to reach the three new fields before they are checked
     // for emptiness, or sanitize would fill them with defaults first.
+    settings.adopt_legacy_quality();
     settings.adopt_legacy_pattern();
     settings.sanitize();
     adopt_legacy_download_dir(&mut settings);
@@ -559,6 +588,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
 
+
     #[test]
     fn lyrics_are_off_until_asked_for() {
         // Lyrics are an opt-in extra: the default download must not touch them.
@@ -574,6 +604,42 @@ mod tests {
         };
         settings.sanitize();
         assert_eq!(settings.language, "auto");
+    }
+
+    /// A config from before the quality scale changed: `2` meant lossless and
+    /// the MP3 copy had its own switch. Reading it as the new scale would turn
+    /// every existing library into MP3, which is the one outcome nobody asked
+    /// for.
+    #[test]
+    fn legacy_quality_moves_to_the_new_scale() {
+        let mut old = Settings {
+            quality: 2,
+            quality_scale: 0,
+            mp3_copy: false,
+            ..Settings::default()
+        };
+        old.adopt_legacy_quality();
+        assert_eq!(old.quality, 3);
+        assert_eq!(old.quality_scale, 1);
+
+        let mut with_copy = Settings {
+            quality: 2,
+            quality_scale: 0,
+            mp3_copy: true,
+            ..Settings::default()
+        };
+        with_copy.adopt_legacy_quality();
+        assert_eq!(with_copy.quality, 2);
+        assert!(!with_copy.mp3_copy);
+
+        // A config already on the new scale is left alone, whatever it holds.
+        let mut fresh = Settings {
+            quality: 1,
+            quality_scale: 1,
+            ..Settings::default()
+        };
+        fresh.adopt_legacy_quality();
+        assert_eq!(fresh.quality, 1);
     }
 
     #[test]
@@ -592,7 +658,7 @@ mod tests {
             ..Settings::default()
         };
         settings.sanitize();
-        assert_eq!(settings.quality, 2);
+        assert_eq!(settings.quality, 3);
         assert_eq!(settings.lyrics_format, "none");
         assert_eq!(settings.theme, "system");
         assert_eq!(settings.timeout, 1);

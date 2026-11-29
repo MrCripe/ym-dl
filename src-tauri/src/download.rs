@@ -254,6 +254,10 @@ impl Shared {
             }
         }
 
+        // The scale is the one the settings screen shows: 0/1 are the two
+        // lossy streams the service hands out, 2 and 3 both ask for the best
+        // the account has and differ only in what is kept on disk (MP3 320
+        // versus FLAC). The service has no MP3 stream, so MP3 is an encode.
         let quality = match self.settings.quality {
             0 => "lq",
             1 => "nq",
@@ -399,16 +403,26 @@ impl Shared {
         if let Err(error) = self.tag(index, track, &final_path, &item.id).await {
             self.log("warn", format!("Теги не записались для «{}»: {error:#}", item.title));
         }
-        self.mp3_copy(&final_path).await;
+        // MP3 320 is a format choice, not an extra copy: the file is replaced
+        // by the MP3 so the library holds one file per track. The codec that
+        // goes into the registry follows the file that survived, not the
+        // stream that was downloaded.
+        let mut final_codec = codec;
+        if self.settings.quality == 2 {
+            if let Some(converted) = self.to_mp3(&final_path).await {
+                final_path = converted;
+                final_codec = "MP3";
+            }
+        }
 
         // The registry is what the library screen reads and what stops the same
         // track from being downloaded again after a template change.
-        self.remember(track, &final_path, codec, info.bitrate);
+        self.remember(track, &final_path, final_codec, info.bitrate);
 
-        let label = if info.bitrate > 0 {
-            format!("{codec} {} kbps", info.bitrate)
+        let label = if info.bitrate > 0 && final_codec != "MP3" {
+            format!("{final_codec} {} kbps", info.bitrate)
         } else {
-            codec.to_string()
+            final_codec.to_string()
         };
         // Remembered for the closing pass: one playlist per batch, and the
         // history row needs to know how many of each outcome there were.
@@ -521,22 +535,16 @@ impl Shared {
         Ok(())
     }
 
-    /// Writes the MP3 copy the settings ask for, beside the original.
+    /// Converts the finished file to MP3 320 and returns the new path.
     ///
     /// The service has no MP3 stream, so this decodes what was downloaded and
-    /// encodes it again. A failure is logged and does not fail the track: the
-    /// original is on disk and plays.
-    async fn mp3_copy(&self, path: &Path) {
-        if !self.settings.mp3_copy || path.extension().and_then(|ext| ext.to_str()) == Some("mp3") {
-            return;
+    /// encodes it again. A failure is logged and the lossless original is kept:
+    /// a track that plays beats a format that was requested.
+    async fn to_mp3(&self, path: &Path) -> Option<PathBuf> {
+        if path.extension().and_then(|ext| ext.to_str()) == Some("mp3") {
+            return Some(path.to_path_buf());
         }
-        // Reserved through `claim` like any other output path: two tracks whose
-        // template drops the unique fields would otherwise write the same
-        // `song.mp3` and one copy would silently replace the other.
         let target = self.claim(path.with_extension("mp3"));
-        if target.is_file() {
-            return;
-        }
         let source = path.to_path_buf();
         let target_for_job = target.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
@@ -544,15 +552,26 @@ impl Shared {
         })
         .await;
         match outcome {
-            Ok(Ok(bytes)) => self.log(
-                "info",
-                format!("MP3-копия: {} ({bytes} байт)", target.display()),
-            ),
-            Ok(Err(error)) => self.log(
-                "warn",
-                format!("MP3-копия не сделана для {}: {error:#}", path.display()),
-            ),
-            Err(error) => self.log("warn", format!("MP3-копия не сделана: {error}")),
+            Ok(Ok(bytes)) => {
+                self.log("info", format!("MP3 320: {} ({bytes} байт)", target.display()));
+                // One file per track: the lossless source goes once the encode
+                // is on disk, otherwise the library shows the same track twice.
+                if !same_path(path, &target) {
+                    let _ = std::fs::remove_file(path);
+                }
+                Some(target)
+            }
+            Ok(Err(error)) => {
+                self.log(
+                    "warn",
+                    format!("MP3 не получился для {}: {error:#}; оставлен оригинал", path.display()),
+                );
+                None
+            }
+            Err(error) => {
+                self.log("warn", format!("MP3 не получился: {error}"));
+                None
+            }
         }
     }
 }
@@ -774,6 +793,24 @@ pub async fn upgrade_track(
         return Err(error.into());
     }
 
+    // MP3 320 is a format choice: the upgrade ends with an MP3 on disk, so the
+    // old file has to go and the row has to name what is actually there.
+    let mut final_codec = codec.to_string();
+    if settings.quality == 2 && final_path.extension().and_then(|ext| ext.to_str()) != Some("mp3") {
+        let target = final_path.with_extension("mp3");
+        let source = final_path.clone();
+        let target_for_job = target.clone();
+        let encoded = tauri::async_runtime::spawn_blocking(move || {
+            crate::transcode::encode_mp3(&source, &target_for_job)
+        })
+        .await;
+        if let Ok(Ok(_)) = encoded {
+            let _ = std::fs::remove_file(&final_path);
+            final_path = target;
+            final_codec = "MP3".to_string();
+        }
+    }
+
     // The old file goes only when the new one landed at another path. On Windows
     // `Song.FLAC` and `Song.flac` are one file, and comparing the paths as text
     // used to delete the file that had just been written.
@@ -797,8 +834,8 @@ pub async fn upgrade_track(
         track_number: payload.track_number,
         disc_number: payload.disc_number,
         duration_ms: track.duration_ms.unwrap_or(0),
-        codec: codec.to_string(),
-        bitrate: info.bitrate,
+        codec: final_codec.clone(),
+        bitrate: if final_codec == "MP3" { 320 } else { info.bitrate },
         path: final_path.display().to_string(),
         size_bytes: std::fs::metadata(&final_path).map(|meta| meta.len()).unwrap_or(0),
         ..Default::default()
@@ -890,6 +927,11 @@ pub struct Batch {
     /// What the user resolved, used for the history row and the playlist name.
     #[serde(default)]
     pub title: String,
+    /// The whole album or the whole discography was selected, not a part of it.
+    /// Only a complete source gets an `.m3u8`: a playlist of half an album is a
+    /// list of files pretending to be the record.
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// Drops the tags the settings switch off.
@@ -1159,7 +1201,9 @@ impl Job {
             };
             if shared.settings.write_m3u {
                 // Grouped by the batch the tracks came from, because a playlist
-                // is one album or one collection, not the whole job.
+                // is one album or one collection, not the whole job. A batch
+                // that was not downloaded in full is skipped when the setting
+                // asks for complete sources only.
                 let mut by_title: Vec<(String, Vec<PathBuf>)> = Vec::new();
                 for (title, path) in &written {
                     match by_title.iter_mut().find(|(name, _)| name == title) {
@@ -1168,6 +1212,19 @@ impl Job {
                     }
                 }
                 for (title, paths) in by_title {
+                    let full = self
+                        .batches
+                        .iter()
+                        .find(|batch| batch.title == title)
+                        .map(|batch| batch.full)
+                        .unwrap_or(false);
+                    if shared.settings.m3u_full_only && !full {
+                        shared.log(
+                            "info",
+                            format!("Плейлист не создан: «{title}» скачан не целиком"),
+                        );
+                        continue;
+                    }
                     if let Some(playlist) = crate::sidecar::write_playlist(&title, &paths) {
                         shared.log(
                             "info",

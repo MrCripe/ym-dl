@@ -284,8 +284,8 @@ const ru: Dict = {
   "set.sidecarCoverDesc": "Отдельный файл обложки: его видно в проводнике и читают плееры, которые не открывают теги",
   "set.writeM3u": "Плейлист .m3u8",
   "set.writeM3uDesc": "Список файлов на альбом, плейлист или «Мне нравится»",
-  "set.mp3Copy": "Копия в MP3 320",
-  "set.mp3CopyDesc": "Рядом с оригиналом появится ещё один файл — для тех плееров, которые не читают FLAC и AAC. Кодируется на этой машине, поэтому загрузка идёт медленнее",
+  "set.m3uFullOnly": "Плейлист только для полного альбома",
+  "set.m3uFullOnlyDesc": "Частичная выборка и «Мне нравится» останутся без .m3u8",
   "set.extendedTags": "Расширенные теги",
   "set.extendedTagsDesc": "Метка explicit и издатель — если сервис их отдал",
 
@@ -638,8 +638,8 @@ const en: Dict = {
   "set.sidecarCoverDesc": "A separate cover file: visible in the file manager and read by players that ignore tags",
   "set.writeM3u": ".m3u8 playlist",
   "set.writeM3uDesc": "A list of files for an album, a playlist or the likes list",
-  "set.mp3Copy": "MP3 320 copy",
-  "set.mp3CopyDesc": "A second file appears next to the original for players that cannot read FLAC or AAC. It is encoded on this machine, so the download takes longer",
+  "set.m3uFullOnly": "Playlist for complete albums only",
+  "set.m3uFullOnlyDesc": "A partial selection and the likes list get no .m3u8",
   "set.extendedTags": "Extended tags",
   "set.extendedTagsDesc": "The explicit flag and the label — when the service provides them",
 

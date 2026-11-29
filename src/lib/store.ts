@@ -327,7 +327,12 @@ export const useApp = create<State>((set, get) => ({
           id: Date.now() + current.queue.length,
           title,
           count: trackIds.length,
-          batch: { trackIds, sourceKind: source.kind, title },
+          batch: {
+            trackIds,
+            sourceKind: source.kind,
+            title,
+            full: isFullSource(source, trackIds),
+          },
         },
       ],
     }));
@@ -371,7 +376,7 @@ export const useApp = create<State>((set, get) => ({
             id: Date.now() + index,
             title,
             count: trackIds.length,
-            batch: { trackIds, sourceKind: source.kind, title },
+            batch: { trackIds, sourceKind: source.kind, title, full: isFullSource(source, trackIds) },
           });
         }
       } catch {
@@ -564,11 +569,15 @@ export const useApp = create<State>((set, get) => ({
     // is dropped instead of downloading the same file twice.
     const batches: Batch[] = queue.map((item) => item.batch);
     if (source && selected.size > 0) {
+      const trackIds = source.tracks
+        .filter((track) => selected.has(track.id))
+        .map((track) => track.id);
       batches.push({
-        trackIds: source.tracks.filter((track) => selected.has(track.id)).map((track) => track.id),
+        trackIds,
         sourceKind: source.kind,
         // The history row and the playlist name come from here.
         title: source.kind === "likes" ? tr(get().settings?.language, "home.likesOwn") : source.title,
+        full: isFullSource(source, trackIds),
       });
     }
     const seen = new Set<string>();
@@ -577,7 +586,7 @@ export const useApp = create<State>((set, get) => ({
       const trackIds = batch.trackIds.filter((id) => !seen.has(id));
       trackIds.forEach((id) => seen.add(id));
       if (trackIds.length > 0) {
-        unique.push({ sourceKind: batch.sourceKind, trackIds, title: batch.title });
+        unique.push({ sourceKind: batch.sourceKind, trackIds, title: batch.title, full: batch.full });
       }
     }
     if (unique.length === 0) return;
@@ -683,6 +692,21 @@ export const useApp = create<State>((set, get) => ({
  * people paste several at once, so splitting on whitespace is not enough:
  * anything between `music.yandex.` and the next whitespace is a candidate.
  */
+/**
+ * Whether the selection covers the whole source.
+ *
+ * Only a complete album or discography is a playlist: half an album saved as
+ * `.m3u8` claims to be the record and is missing tracks.
+ */
+export function isFullSource(
+  source: { kind: string; tracks: { id: string; available: boolean }[] },
+  trackIds: string[],
+): boolean {
+  if (source.kind !== "album" && source.kind !== "artist") return false;
+  const available = source.tracks.filter((track) => track.available).length;
+  return available > 0 && trackIds.length === available;
+}
+
 export function linksIn(text: string): string[] {
   // The scheme is optional: a link pasted from a chat arrives as
   // "music.yandex.ru/album/…", and requiring "https://" silently dropped it.

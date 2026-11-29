@@ -36,9 +36,8 @@ export type Settings = {
   sidecarCover: boolean;
   /// Write an `.m3u8` playlist for an album, a playlist or the likes list.
   writeM3u: boolean;
-  /// Keep an MP3 320 copy next to the original. The service has no MP3
-  /// stream, so the file is decoded and encoded again.
-  mp3Copy: boolean;
+  /// Write an `.m3u8` only for a complete album or discography.
+  m3uFullOnly: boolean;
   /// Write `explicit`, `label` and `composer` when the service provides them.
   extendedTags: boolean;
 };
@@ -213,7 +212,9 @@ export type LibrarySort = "added" | "artist" | "album" | "year" | "title" | "dur
 
 /// One thing waiting in the download queue: a selection and where it came from.
 /// The kind picks the path template, so it travels with the tracks.
-export type Batch = { trackIds: string[]; sourceKind: string; title: string };
+/// `full` is what the playlist rule reads: only a complete album or the whole
+/// discography earns an `.m3u8`, a partial selection does not.
+export type Batch = { trackIds: string[]; sourceKind: string; title: string; full: boolean };
 
 /// One finished download job, as the history screen shows it.
 export type HistoryEntry = {
