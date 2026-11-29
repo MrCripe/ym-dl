@@ -1200,6 +1200,52 @@
   gap: 6px;
 }
 
+/* Candidate rows for a hand-added file: the list scrolls inside the card so a
+   long answer never pushes the buttons off screen. */
+.match-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.match-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.match-row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--on-surface) 8%, transparent);
+}
+
+.match-row:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.match-cover {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  flex: none;
+}
+
+.match-cover.placeholder {
+  display: grid;
+  place-items: center;
+  background: var(--surface-container);
+}
+
 .lib-lyrics-field textarea {
   width: 100%;
   resize: vertical;

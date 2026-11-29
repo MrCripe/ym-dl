@@ -916,6 +916,12 @@ pub async fn upgrade_library(
     control: JobControl,
     entries: Vec<crate::library::LibraryTrack>,
 ) {
+    // Files the user already said the catalogue does not have are not checked
+    // again: the answer would be the same and the question is annoying.
+    let entries: Vec<_> = entries
+        .into_iter()
+        .filter(|entry| !entry.yandex_missing)
+        .collect();
     let mut progress = UpgradeProgress {
         total: entries.len(),
         running: true,

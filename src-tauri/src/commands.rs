@@ -662,6 +662,47 @@ pub async fn library_scan(state: State<'_, AppState>) -> Result<crate::library::
     .map_err(|error| format!("{error}"))?
 }
 
+/// Closest catalogue matches for a file that has no track id.
+///
+/// The query is built from the tags the file already carries: for a file added
+/// by hand that is the only thing to go on, and it is what the user would type.
+#[tauri::command]
+pub async fn library_candidates(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Vec<crate::model::SearchTrack>, String> {
+    let entry = crate::library::get(id)
+        .map_err(|error| format!("{error:#}"))?
+        .ok_or_else(|| "запись не найдена".to_string())?;
+    let query = format!("{} {}", entry.artist.trim(), entry.title.trim());
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Err("у файла нет ни исполнителя, ни названия — искать нечего".into());
+    }
+    let client = state.client().map_err(|error| format!("{error:#}"))?;
+    let results = client
+        .search(&query, 8, 8)
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    Ok(results.tracks)
+}
+
+/// Links a library file to a catalogue track, so the quality pass can use it.
+#[tauri::command]
+pub async fn library_link(id: i64, track_id: String) -> Result<(), String> {
+    let track_id = track_id.trim().to_string();
+    if track_id.is_empty() {
+        return Err("пустой идентификатор трека".into());
+    }
+    crate::library::set_track_id(id, &track_id).map_err(|error| format!("{error:#}"))
+}
+
+/// Records that the catalogue has nothing for this file; it is skipped from now on.
+#[tauri::command]
+pub async fn library_mark_missing(id: i64) -> Result<(), String> {
+    crate::library::mark_missing(id).map_err(|error| format!("{error:#}"))
+}
+
 /// Re-downloads one track at the best quality the account is offered.
 #[tauri::command]
 pub async fn library_upgrade(

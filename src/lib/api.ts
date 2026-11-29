@@ -42,6 +42,8 @@ export type Settings = {
   m3uFullOnly: boolean;
   /// Write `explicit`, `label` and `composer` when the service provides them.
   extendedTags: boolean;
+  /// Offer catalogue matches for files that have no track id.
+  searchMissing: boolean;
 };
 
 export type AccountInfo = {
@@ -293,6 +295,12 @@ export const api = {
   libraryUpgrade: (id: number) => call<UpgradeOutcome>("library_upgrade", { id }),
   /// Starts the re-download of the whole library at the best quality on offer.
   libraryUpgradeAll: () => call<void>("library_upgrade_all"),
+  /// Closest catalogue matches for a file that has no track id.
+  libraryCandidates: (id: number) => call<SearchTrack[]>("library_candidates", { id }),
+  /// Links a file to a catalogue track so the quality pass can use it.
+  libraryLink: (id: number, trackId: string) => call<void>("library_link", { id, trackId }),
+  /// Marks a file as absent from the catalogue; it is skipped from now on.
+  libraryMarkMissing: (id: number) => call<void>("library_mark_missing", { id }),
 };
 
 export type JobEvents = {

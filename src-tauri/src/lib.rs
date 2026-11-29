@@ -217,7 +217,10 @@ pub fn run() {
             commands::library_scan,
             commands::library_cover,
             commands::library_set_cover,
-            commands::library_upgrade,
+            commands::library_candidates,
+    commands::library_link,
+    commands::library_mark_missing,
+    commands::library_upgrade,
             commands::library_upgrade_all,
         ])
         .run(tauri::generate_context!())

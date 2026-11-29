@@ -567,6 +567,17 @@ export default function SettingsPage() {
             />
           ) : null}
           <Row
+            name={t("set.searchMissing")}
+            desc={t("set.searchMissingDesc")}
+            control={
+              <Switch
+                checked={draft.searchMissing}
+                label={t("set.searchMissing")}
+                onChange={(value) => patch({ searchMissing: value })}
+              />
+            }
+          />
+          <Row
             name={t("set.extendedTags")}
             desc={t("set.extendedTagsDesc")}
             control={

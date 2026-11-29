@@ -4,6 +4,7 @@ import {
   api,
   type LibrarySort,
   type LibraryTrack,
+  type SearchTrack,
   type TagPatch,
   type UpgradeOutcome,
 } from "../lib/api";
@@ -48,6 +49,9 @@ export default function Library() {
   const startUpgradeAll = useApp((state) => state.upgradeAll);
   const stop = useApp((state) => state.stop);
   const [editing, setEditing] = useState<LibraryTrack | null>(null);
+  // A file with no catalogue id: the quality pass cannot check it, so the user
+  // picks the matching track once and the row stops being a special case.
+  const [matching, setMatching] = useState<LibraryTrack | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   // Only the newest answer may touch the list: two queries in flight (a fast
   // one for "ba", a slow one for "ban") would otherwise finish out of order and
@@ -116,6 +120,12 @@ export default function Library() {
   };
 
   const upgrade = async (track: LibraryTrack) => {
+    // No id and no explicit "not on Yandex" mark: ask which track this is.
+    const settings = useApp.getState().settings;
+    if (!track.trackId && !track.yandexMissing && settings?.searchMissing) {
+      setMatching(track);
+      return;
+    }
     setBusyId(track.id);
     try {
       const outcome: UpgradeOutcome = await api.libraryUpgrade(track.id);
@@ -239,6 +249,17 @@ export default function Library() {
           </div>
         )}
       </div>
+
+      {matching ? (
+        <TrackMatcher
+          track={matching}
+          onClose={() => setMatching(null)}
+          onDone={async () => {
+            setMatching(null);
+            await load();
+          }}
+        />
+      ) : null}
 
       {editing ? (
         <TagEditor
@@ -558,6 +579,123 @@ function TagEditor({
           </Button>
           <Button variant="filled" disabled={saving} onClick={() => void save()}>
             {saving ? t("lib.saving") : t("lib.save")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Asks which catalogue track a hand-added file is.
+ *
+ * The quality pass can only compare files it can name, and a file someone
+ * dropped into the folder has no id. One pick fixes that for good; "моего трека
+ * нет" records the answer so the question never comes back.
+ */
+function TrackMatcher({
+  track,
+  onClose,
+  onDone,
+}: {
+  track: LibraryTrack;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const t = useT();
+  const toast = useApp((state) => state.toast);
+  const [candidates, setCandidates] = useState<SearchTrack[] | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .libraryCandidates(track.id)
+      .then((found) => alive && setCandidates(found))
+      .catch((error) => {
+        if (alive) {
+          setCandidates([]);
+          toast(String((error as Error).message), "error");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [track.id, toast]);
+
+  const link = async (candidate: SearchTrack) => {
+    setBusy(true);
+    try {
+      await api.libraryLink(track.id, candidate.id);
+      toast(t("lib.matchLinked", { title: candidate.title }), "success");
+      onDone();
+    } catch (error) {
+      toast(String((error as Error).message), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const none = async () => {
+    setBusy(true);
+    try {
+      await api.libraryMarkMissing(track.id);
+      toast(t("lib.matchSkipped"), "info");
+      onDone();
+    } catch (error) {
+      toast(String((error as Error).message), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-scrim" role="dialog" aria-modal="true" aria-label={t("lib.matchTitle")}>
+      <div className="modal-card">
+        <div className="modal-head">
+          <span className="md-title">{t("lib.matchTitle")}</span>
+          <IconButton icon="close" label={t("lib.cancel")} size="small" onClick={onClose} />
+        </div>
+        <div className="modal-body">
+          <p className="lib-hint">
+            {t("lib.matchBody", { title: track.title, artist: track.artist })}
+          </p>
+          {candidates === null ? <p className="lib-hint">{t("home.searching")}</p> : null}
+          {candidates?.length === 0 ? (
+            <p className="lib-hint">{t("lib.matchNothing")}</p>
+          ) : null}
+          <div className="match-list">
+            {(candidates ?? []).map((candidate) => (
+              <button
+                key={candidate.id}
+                type="button"
+                className="match-row"
+                disabled={busy}
+                onClick={() => void link(candidate)}
+              >
+                {candidate.cover ? (
+                  <img className="match-cover" src={candidate.cover} alt="" decoding="async" />
+                ) : (
+                  <span className="match-cover placeholder">
+                    <Icon name="music_note" size={16} />
+                  </span>
+                )}
+                <span className="lib-names">
+                  <span className="lib-title">{candidate.title}</span>
+                  <span className="lib-meta">
+                    {[candidate.artist, candidate.album].filter(Boolean).join(" · ")}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="modal-foot">
+          <Button variant="text" onClick={onClose}>
+            {t("lib.matchLater")}
+          </Button>
+          <Button variant="danger-tonal" disabled={busy} onClick={() => void none()}>
+            {t("lib.matchNone")}
           </Button>
         </div>
       </div>

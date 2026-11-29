@@ -465,6 +465,30 @@ pub fn update_metadata(id: i64, patch: &TagPatch) -> Result<Option<LibraryTrack>
     Ok(Some(entry))
 }
 
+/// Points a row at a catalogue track and clears the "not found" mark.
+///
+/// This is how a file added by hand joins the quality pass: once it has an id,
+/// everything that works for downloaded tracks works for it too.
+pub fn set_track_id(id: i64, track_id: &str) -> Result<()> {
+    connect()?.execute(
+        "UPDATE tracks SET track_id = ?1, yandex_state = 0 WHERE id = ?2",
+        params![track_id, id],
+    )?;
+    Ok(())
+}
+
+/// Records that the catalogue has no match for this file.
+///
+/// The quality pass then skips it instead of asking again on every run, which
+/// is what the user asked for by pressing "моего трека нет".
+pub fn mark_missing(id: i64) -> Result<()> {
+    connect()?.execute(
+        "UPDATE tracks SET yandex_state = 1 WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
 /// Removes the row and hands back the record it pointed at.
 pub fn forget(id: i64) -> Result<Option<LibraryTrack>> {
     let entry = get(id)?;
