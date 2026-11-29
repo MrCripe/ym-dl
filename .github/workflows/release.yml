@@ -193,3 +193,20 @@ jobs:
           EOF
           tar -czf "ym-dl_${version}_linux-portable.tar.gz" -C "$stage" .
           gh release upload "$TAG" "ym-dl_${version}_linux-portable.tar.gz" --clobber
+
+  # The updater checks a download against the signature embedded in latest.json,
+  # so the separate .sig files are only noise on the release page. They are
+  # removed once, after every platform has uploaded: a step inside a build job
+  # would look at a release the other jobs have not filled yet and leave some.
+  polish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Drop the signature files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets[].name' \
+            | grep -E '\.sig$' \
+            | while read -r name; do gh release delete-asset "$TAG" "$name" --yes || true; done || true
