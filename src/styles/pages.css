@@ -992,18 +992,32 @@
   padding: 4px 0;
 }
 
+/* The switch label is clickable text, so it says so. */
+.lib-switch-row {
+  cursor: pointer;
+}
+
 /* --- player bar ------------------------------------------------------- */
 
 /* The bar floats over the page, so the page has to reserve its height or the
    last row of every list ends up underneath it. `data-player` is set on the
-   shell while something is playing. */
+   shell, and on the toast host, while something is playing; the host lives in
+   body, out of the shell, so it carries the flag itself. */
 .app-shell[data-player] .page {
   padding-bottom: 92px;
 }
 
-.app-shell[data-player] .toast-host,
+.toast-host[data-player],
 .app-shell[data-player] .update-banner {
   bottom: 96px;
+}
+
+/* Both at once: the banner moves to 96px, so the toasts take the same 84px of
+   clearance above it that the raised host gets above the banner at 24px.
+   Without this the player rule (later sheet, equal specificity) wins and the
+   toasts land on the banner. */
+.toast-host[data-raised][data-player] {
+  bottom: 180px;
 }
 
 .player-bar {
@@ -1153,6 +1167,10 @@
   inset: 0;
   z-index: 100;
   display: grid;
+  /* One definite row. The implicit auto row is sized by the card, so the grid
+     area has no definite height: the card's max-height:100% resolves to none
+     and the card grows past the window instead of scrolling its body. */
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   padding: 32px;
   background: color-mix(in srgb, #000 55%, transparent);
@@ -1162,6 +1180,9 @@
 .modal-card {
   width: min(520px, 100%);
   max-height: 100%;
+  /* A grid item never shrinks below its content unless told to, and min-height
+     wins over max-height: without this the cap above is ignored. */
+  min-height: 0;
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg);
@@ -1193,6 +1214,14 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
+}
+
+/* A window this short cannot spare 32px of scrim padding on each side: the card
+   needs the room for its header and its buttons. */
+@media (max-height: 420px) {
+  .modal-scrim {
+    padding: 8px;
+  }
 }
 
 /* A lyrics block is many lines tall; the field is the editor, so it follows the

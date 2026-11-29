@@ -533,7 +533,9 @@ impl Shared {
             }
         }
 
-        audio::write_tags(path, &payload)?;
+        // The tag write copies and re-muxes the whole file: blocking work that
+        // must not hold a runtime worker other downloads are queued on.
+        tokio::task::block_in_place(|| audio::write_tags(path, &payload))?;
         // The cover is already in memory: a copy next to the audio is what a
         // phone shows in a folder view without reading the tag block.
         if self.settings.sidecar_cover {
@@ -687,6 +689,7 @@ pub async fn upgrade_track(
     client: &Client,
     settings: &Settings,
     entry: &crate::library::LibraryTrack,
+    control: &JobControl,
 ) -> Result<UpgradeOutcome> {
     if entry.track_id.trim().is_empty() {
         anyhow::bail!("у этого файла нет идентификатора трека — качество не проверить");
@@ -722,14 +725,13 @@ pub async fn upgrade_track(
             path: None,
         });
     }
-    if is_lossless(&entry.codec) {
-        return Ok(UpgradeOutcome {
-            status: "best".into(),
-            detail: "уже лучшее: FLAC".into(),
-            path: None,
-        });
-    }
 
+    // The stop button reaches this one too now, so a single upgrade is not an
+    // unstoppable minute-long wait: checked before the network call and again
+    // before anything is written, and never in the middle of a file.
+    if control.is_cancelled() {
+        anyhow::bail!("обновление остановлено");
+    }
     let info = client.download_info(&entry.track_id, wanted).await?;
     if !is_better(&entry.codec, entry.bitrate, &info.codec, info.bitrate) {
         return Ok(UpgradeOutcome {
@@ -794,8 +796,11 @@ pub async fn upgrade_track(
     // original before tagging ran, so a failed tag cost the user the track.
     // Staged beside the target, not beside the old file: when the old file is
     // already `.flac`, a staging name derived from it is that very file.
+    if control.is_cancelled() {
+        anyhow::bail!("обновление остановлено");
+    }
     let mut staged = audio::part_path(&final_path);
-    std::fs::write(&staged, &bytes)?;
+    tokio::fs::write(&staged, &bytes).await?;
 
     if settings.extract_flac && codec == "FLAC" && container == "MP4" {
         // A `.flac` left by an interrupted run would be taken for this
@@ -821,7 +826,9 @@ pub async fn upgrade_track(
 
     // Tagging and moving are the two steps that can fail halfway; each cleans up
     // its staged file so a `.part` never turns into a phantom library entry.
-    if let Err(error) = audio::write_tags(&staged, &payload) {
+    // Copying and re-tagging the whole file is blocking work: on a runtime worker
+    // it stalls every other download waiting for the same pool.
+    if let Err(error) = tokio::task::block_in_place(|| audio::write_tags(&staged, &payload)) {
         let _ = std::fs::remove_file(&staged);
         return Err(error);
     }
@@ -853,7 +860,9 @@ pub async fn upgrade_track(
                 final_codec = "MP3".to_string();
                 // The encoder writes audio only: the tags written to the staged
                 // file above are gone with it, so they go onto the MP3.
-                if let Err(error) = audio::write_tags(&final_path, &payload) {
+                if let Err(error) =
+                    tokio::task::block_in_place(|| audio::write_tags(&final_path, &payload))
+                {
                     crate::startup_log::write(&format!(
                         "[warn] теги не записались в MP3: {error:#}"
                     ));
@@ -971,7 +980,7 @@ pub async fn upgrade_library(
             let _ = app.emit(EVENT_UPGRADE, progress.clone());
             continue;
         }
-        match upgrade_track(&client, &settings, entry).await {
+        match upgrade_track(&client, &settings, entry, &control).await {
             Ok(outcome) if outcome.status == "upgraded" => progress.upgraded += 1,
             // "best" means the service has nothing better, which is not a failure.
             Ok(_) => progress.best += 1,
@@ -1232,7 +1241,7 @@ impl Job {
                     // file can reject the tag even though everything else worked.
                     // A `.lrc` next to the track is what players read anyway, so
                     // the text is not lost.
-                    match audio::write_lyrics(&path, &lyrics.text) {
+                    match tokio::task::block_in_place(|| audio::write_lyrics(&path, &lyrics.text)) {
                         Ok(()) => found += 1,
                         Err(error) => {
                             let sidecar = path.with_extension("lrc");

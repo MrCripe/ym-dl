@@ -51,7 +51,13 @@ impl AppState {
     }
 
     pub fn settings(&self) -> Settings {
-        self.settings.lock().expect("settings lock").clone()
+        // A poisoned lock must not take every later command down with it: the
+        // release profile is panic = "abort", so the value is taken back instead
+        // of unwrapped.
+        self.settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn client(&self) -> Result<Client> {
@@ -60,7 +66,10 @@ impl AppState {
             anyhow::bail!("Токен не задан. Вставьте токен Яндекс.Музыки.");
         }
         let settings = self.settings();
-        let mut slot = self.client.lock().expect("client lock");
+        let mut slot = self
+            .client
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.is_none() {
             *slot = Some(Client::new(
                 &token,
@@ -85,7 +94,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn save_settings(
+pub async fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: Settings,
@@ -96,7 +105,10 @@ pub fn save_settings(
     // cannot interleave: without it one of them writes a stale copy of the other
     // field and the edit is lost.
     {
-        let mut slot = state.settings.lock().expect("settings lock");
+        let mut slot = state
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         config::save_settings(&sanitized).map_err(|error| format!("{error:#}"))?;
         *slot = sanitized.clone();
     }
@@ -108,12 +120,12 @@ pub fn save_settings(
 }
 
 #[tauri::command]
-pub fn has_token() -> bool {
+pub async fn has_token() -> bool {
     !config::read_token().is_empty()
 }
 
 #[tauri::command]
-pub fn clear_token(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn clear_token(state: State<'_, AppState>) -> Result<(), String> {
     config::clear_token().map_err(|error| format!("{error:#}"))?;
     state.reset_client();
     Ok(())
@@ -519,7 +531,7 @@ pub fn environment() -> EnvironmentInfo {
 /// initialise its DLLs and Windows shows a 0xc0000142 error box instead of the
 /// folder.
 #[tauri::command]
-pub fn open_download_dir(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn open_download_dir(state: State<'_, AppState>) -> Result<(), String> {
     let dir = state.settings().target_dir();
     std::fs::create_dir_all(&dir).map_err(|error| format!("не удалось создать папку: {error}"))?;
     tauri_plugin_opener::open_path(&dir, None::<&str>)
@@ -626,14 +638,16 @@ fn update_tags_of(
         track_number: patch.track_number.unwrap_or(current.track_number),
         disc_number: patch.disc_number.unwrap_or(current.disc_number),
         genre: Some(pick(&patch.genre, &current.genre)),
-        isrc: Some(pick(&patch.isrc, &current.isrc)).filter(|code| !code.is_empty()),
-        label: Some(pick(&patch.label, &current.label)).filter(|text| !text.is_empty()),
+        // An empty string is what the editor sends for a cleared field, and it has
+        // to reach the file: filtering it out here kept the old value in place.
+        isrc: Some(pick(&patch.isrc, &current.isrc)),
+        label: Some(pick(&patch.label, &current.label)),
         // `None` keeps what the file has, `Some` is what the editor sent.
         explicit: patch.explicit.or(current.explicit),
-        composer: Some(pick(&patch.composer, &current.composer)).filter(|text| !text.is_empty()),
+        composer: Some(pick(&patch.composer, &current.composer)),
         // Carried over from the file: a tag rewrite must not drop them.
         cover: crate::audio::read_cover(&path),
-        lyrics: Some(pick(&patch.lyrics, &current.lyrics)).filter(|text| !text.is_empty()),
+        lyrics: Some(pick(&patch.lyrics, &current.lyrics)),
         url: pick(&patch.comment, &current.comment),
         compatibility_level,
         _marker: std::marker::PhantomData,
@@ -786,7 +800,7 @@ pub async fn library_candidates(
 
 /// Links a library file to a catalogue track, so the quality pass can use it.
 #[tauri::command]
-pub fn library_link(id: i64, track_id: String) -> Result<(), String> {
+pub async fn library_link(id: i64, track_id: String) -> Result<(), String> {
     let track_id = track_id.trim().to_string();
     if track_id.is_empty() {
         return Err("пустой идентификатор трека".into());
@@ -796,7 +810,7 @@ pub fn library_link(id: i64, track_id: String) -> Result<(), String> {
 
 /// Records that the catalogue has nothing for this file; it is skipped from now on.
 #[tauri::command]
-pub fn library_mark_missing(id: i64) -> Result<(), String> {
+pub async fn library_mark_missing(id: i64) -> Result<(), String> {
     crate::library::mark_missing(id).map_err(|error| format!("{error:#}"))
 }
 
@@ -816,9 +830,18 @@ pub async fn library_upgrade(
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("Загрузка уже идёт.".into());
     }
-    let outcome = crate::download::upgrade_track(&client, &settings, &entry)
+    // The stop button reads this slot. Without it a single upgrade was the one
+    // long operation the interface could not cancel.
+    let control = JobControl::default();
+    if let Ok(mut slot) = state.job.lock() {
+        *slot = Some(control.clone());
+    }
+    let outcome = crate::download::upgrade_track(&client, &settings, &entry, &control)
         .await
         .map_err(|error| format!("{error:#}"));
+    if let Ok(mut slot) = state.job.lock() {
+        *slot = None;
+    }
     state.running.store(false, Ordering::SeqCst);
     outcome
 }

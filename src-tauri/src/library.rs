@@ -294,7 +294,12 @@ fn to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
 
 /// Inserts a file, or refreshes the row that already points at the same path.
 pub fn record(entry: &LibraryTrack) -> Result<i64> {
-    let connection = connect()?;
+    record_in(&connect()?, entry)
+}
+
+/// The same insert on a connection the caller owns, so a scan writes many
+/// files on one connection instead of opening the database per file.
+pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
     let added = if entry.added_at > 0 { entry.added_at } else { now() };
     connection.execute(
         "INSERT INTO tracks (track_id, isrc, title, artist, album_artist, album, genre,
@@ -545,6 +550,13 @@ fn is_audio(path: &Path) -> bool {
     )
 }
 
+/// How many files one transaction of a scan covers.
+///
+/// A commit per file is a disk sync per file; one transaction for the whole
+/// walk holds the write lock for minutes on a large folder, which a download
+/// recording a track would hit as "database is locked".
+const SCAN_BATCH: usize = 200;
+
 /// Rebuilds the index from the files themselves.
 ///
 /// This is both the first-run import of a folder filled before the library
@@ -589,10 +601,17 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
         }
     }
 
-    let known: std::collections::HashSet<String> = list("added", true, "")?
-        .into_iter()
-        .map(|entry| entry.path)
-        .collect();
+    let connection = connect()?;
+    // Only the paths: reading every column of every row loaded lyrics and
+    // comments this loop never looks at.
+    let known: std::collections::HashSet<String> = {
+        let mut statement = connection.prepare("SELECT path FROM tracks")?;
+        let paths = statement.query_map([], |row| row.get::<_, String>(0))?;
+        paths.collect::<rusqlite::Result<_>>()?
+    };
+    let mut transaction = connection.unchecked_transaction()?;
+    let mut pending = 0usize;
+    let mut failure = None;
 
     for path in files {
         report.scanned += 1;
@@ -625,14 +644,34 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
             ..Default::default()
         };
         let existed = known.contains(&display);
-        record(&entry)?;
+        if let Err(error) = record_in(&transaction, &entry) {
+            failure = Some(error);
+            break;
+        }
         if existed {
             report.updated += 1;
         } else {
             report.added += 1;
         }
+        pending += 1;
+        if pending >= SCAN_BATCH {
+            transaction.commit()?;
+            transaction = connection.unchecked_transaction()?;
+            pending = 0;
+        }
     }
-    Ok(report)
+    // Whatever was written before a failure stays in the index: an interrupted
+    // scan must not throw away the files it already managed to record.
+    match failure {
+        Some(error) => {
+            let _ = transaction.commit();
+            Err(error)
+        }
+        None => {
+            transaction.commit()?;
+            Ok(report)
+        }
+    }
 }
 
 /// Drops rows whose file is gone, so the library never offers a dead path.
@@ -828,6 +867,22 @@ mod tests {
         let gone = forget(id).unwrap().expect("the row must exist");
         assert_eq!(gone.path, "/music/Band/Record/Song.flac");
         assert!(list("added", true, "").unwrap().is_empty());
+
+        // A scan commits in batches, so more files than one batch must all land
+        // in the index — across the middle commit and the final one.
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("aac-front.m4a");
+        for index in 0..=SCAN_BATCH {
+            std::fs::copy(&fixture, music.join(format!("track-{index:03}.m4a"))).unwrap();
+        }
+        let report = scan(&music).unwrap();
+        assert_eq!(report.scanned, SCAN_BATCH + 1);
+        assert_eq!(report.added, SCAN_BATCH + 1);
+        assert_eq!(list("added", true, "").unwrap().len(), SCAN_BATCH + 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

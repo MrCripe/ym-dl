@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useApp, type Page } from "./lib/store";
@@ -22,6 +23,7 @@ export default function App() {
   const t = useT();
   const ready = useApp((state) => state.ready);
   const initError = useApp((state) => state.initError);
+  const initErrorTitle = useApp((state) => state.initErrorTitle);
   const needsToken = useApp((state) => state.needsToken);
   const page = useApp((state) => state.page);
   const setPage = useApp((state) => state.setPage);
@@ -100,7 +102,7 @@ export default function App() {
           <div style={{ maxWidth: 520, textAlign: "center" }}>
             <Icon name="error" size={40} />
             <div className="md-title" style={{ marginTop: 12 }}>
-              {t("app.settingsError")}
+              {t(initErrorTitle)}
             </div>
             <div className="md-body-sm muted" style={{ marginTop: 8 }}>
               {initError}
@@ -159,32 +161,38 @@ export default function App() {
 
       {/* The banner is fixed to the bottom edge, so the toasts step up while it is
           visible instead of hiding behind it. */}
-      <div
-        className="toast-host"
-        data-raised={availableUpdate ? "true" : undefined}
-        // Toasts are the only feedback for a finished job; without this a screen
-        // reader never announces them.
-        aria-live="polite"
-        role="status"
-      >
-        {toasts.map((toast) => (
-          <div key={toast.id} className={`toast ${toast.tone === "info" ? "" : toast.tone}`}>
-            <span className="grow md-body">{toast.text}</span>
-            {toast.action ? (
-              <button
-                type="button"
-                className="action"
-                onClick={() => {
-                  dismissToast(toast.id);
-                  if (toast.page) setPage(toast.page);
-                }}
-              >
-                {toast.action}
-              </button>
-            ) : null}
-          </div>
-        ))}
-      </div>
+      {createPortal(
+        // body, not .app-shell: the shell isolates its stacking context, so a host
+        // inside it can never rise above the dialog scrim, which portals to body.
+        <div
+          className="toast-host"
+          data-raised={availableUpdate ? "true" : undefined}
+          data-player={playing ? "true" : undefined}
+          // Toasts are the only feedback for a finished job; without this a screen
+          // reader never announces them.
+          aria-live="polite"
+          role="status"
+        >
+          {toasts.map((toast) => (
+            <div key={toast.id} className={`toast ${toast.tone === "info" ? "" : toast.tone}`}>
+              <span className="grow md-body">{toast.text}</span>
+              {toast.action ? (
+                <button
+                  type="button"
+                  className="action"
+                  onClick={() => {
+                    dismissToast(toast.id);
+                    if (toast.page) setPage(toast.page);
+                  }}
+                >
+                  {toast.action}
+                </button>
+              ) : null}
+            </div>
+          ))}
+        </div>,
+        document.body,
+      )}
 
       <PlayerBar />
       <UpdateBanner />

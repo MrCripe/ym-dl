@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { createPortal } from "react-dom";
 import {
@@ -99,6 +99,9 @@ export default function Library() {
   const scan = async () => {
     try {
       const report = await api.libraryScan();
+      // A scan can give a new file the id of one it dropped, and a rewritten file
+      // can carry a new picture: a kept cover would then be another track's.
+      coverCache.clear();
       toast(
         t("lib.scanned", {
           scanned: report.scanned,
@@ -136,6 +139,8 @@ export default function Library() {
     try {
       const outcome: UpgradeOutcome = await api.libraryUpgrade(track.id);
       if (outcome.status === "upgraded") {
+        // Re-downloaded at a better quality: the embedded picture may be a new one.
+        coverCache.delete(track.id);
         toast(t("lib.upgraded", { title: track.title, detail: outcome.detail }), "success");
       } else {
         toast(t("lib.alreadyBest", { detail: outcome.detail }), "info");
@@ -295,7 +300,13 @@ function CoverButton({ track }: { track: LibraryTrack }) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (cover !== undefined) return;
+    // The row object is new after every reload, and a scan or a re-download drops
+    // the cached picture: re-read it then instead of keeping the old one alive.
+    const cached = coverCache.get(track.id);
+    if (cached !== undefined) {
+      setCover(cached);
+      return;
+    }
     let alive = true;
     api
       .libraryCover(track.id)
@@ -311,7 +322,7 @@ function CoverButton({ track }: { track: LibraryTrack }) {
     return () => {
       alive = false;
     };
-  }, [track.id, cover]);
+  }, [track]);
 
   const pick = async () => {
     setBusy(true);
@@ -406,8 +417,8 @@ const LibraryRow = memo(function LibraryRow({
       </div>
 
       <Badge tone="neutral">
-        {track.codec}
-        {track.bitrate ? ` ${track.bitrate}` : ""}
+        {/* A tag block without a codec would leave a bare pill. */}
+        {[track.codec, track.bitrate ? String(track.bitrate) : ""].filter(Boolean).join(" ") || "—"}
       </Badge>
       <span className="lib-duration">{clock(track.durationMs)}</span>
       <span className="lib-size">{formatSize(track.sizeBytes, lang)}</span>
@@ -443,6 +454,26 @@ const LibraryRow = memo(function LibraryRow({
   );
 });
 
+/**
+ * Puts focus inside the dialog on open and back where it was on close. Without
+ * it the scrim's Escape handler never fires: it only hears keys while the focus
+ * is inside the dialog.
+ *
+ * ponytail: no focus trap — Tab can still leave the dialog; add `inert` on the
+ * background if the dialog pattern grows past these two.
+ */
+function useModalFocus<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+
+  useLayoutEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    return () => previous?.focus();
+  }, []);
+
+  return ref;
+}
+
 /** Edits tags in the file and in the index, then closes. */
 function TagEditor({
   track,
@@ -455,6 +486,7 @@ function TagEditor({
 }) {
   const t = useT();
   const toast = useApp((state) => state.toast);
+  const card = useModalFocus<HTMLDivElement>();
   const [saving, setSaving] = useState(false);
   const [lyricsBusy, setLyricsBusy] = useState(false);
   const [enriching, setEnriching] = useState(false);
@@ -615,7 +647,7 @@ function TagEditor({
       // the reason people keep two windows open.
       onKeyDown={(event) => event.key === "Escape" && onClose()}
     >
-      <div className="modal-card">
+      <div className="modal-card" ref={card} tabIndex={-1}>
         <div className="modal-head">
           <span className="md-title">{t("lib.edit")}</span>
           <IconButton icon="close" label={t("lib.cancel")} size="small" onClick={onClose} />
@@ -724,11 +756,16 @@ function TagEditor({
               onChange={(event) => setDraft({ ...draft, lyrics: event.target.value })}
             />
           </label>
-          <Switch
-            label={t("lib.fieldExplicit")}
-            checked={draft.explicit}
-            onChange={(value) => setDraft({ ...draft, explicit: value })}
-          />
+          {/* Switch draws only the pill, so the text lives outside it: Switch has
+              no visible label slot, and its aria-label alone leaves a bare pill. */}
+          <label className="row lib-switch-row">
+            <Switch
+              label={t("lib.fieldExplicit")}
+              checked={draft.explicit}
+              onChange={(value) => setDraft({ ...draft, explicit: value })}
+            />
+            <span className="md-body">{t("lib.fieldExplicit")}</span>
+          </label>
           <p className="lib-hint">{t("lib.editNote")}</p>
         </div>
 
@@ -764,6 +801,7 @@ function TrackMatcher({
 }) {
   const t = useT();
   const toast = useApp((state) => state.toast);
+  const card = useModalFocus<HTMLDivElement>();
   const [candidates, setCandidates] = useState<SearchTrack[] | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -817,7 +855,7 @@ function TrackMatcher({
       aria-label={t("lib.matchTitle")}
       onKeyDown={(event) => event.key === "Escape" && onClose()}
     >
-      <div className="modal-card">
+      <div className="modal-card" ref={card} tabIndex={-1}>
         <div className="modal-head">
           <span className="md-title">{t("lib.matchTitle")}</span>
           <IconButton icon="close" label={t("lib.cancel")} size="small" onClick={onClose} />

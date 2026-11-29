@@ -15,6 +15,9 @@ type LogLine = { level: string; message: string; time: number };
 type State = {
   ready: boolean;
   initError: string;
+  /** Heading for the boot-error screen: reading the settings and subscribing to
+   *  the job events are different failures. */
+  initErrorTitle: string;
   needsToken: boolean;
   settings: Settings | null;
   /** Unsaved edits. Lives in the store so leaving the page does not drop them. */
@@ -116,6 +119,9 @@ let toastId = 0;
 let saveTimer = 0;
 /// The live event subscription, so `init` can replace it instead of stacking.
 let unsubscribe: UnlistenFn | null = null;
+/// Bumped by every init: a slower subscribe from an older call disposes its own
+/// set instead of overwriting the newer one that the shell is already using.
+let initGeneration = 0;
 /// Order of settings writes: two overlapping saves must not land out of order.
 let saveSequence = 0;
 
@@ -132,6 +138,7 @@ function tr(lang: string | undefined, key: string, vars?: Record<string, string 
 export const useApp = create<State>((set, get) => ({
   ready: false,
   initError: "",
+  initErrorTitle: "app.settingsError",
   needsToken: true,
   settings: null,
   settingsDraft: null,
@@ -170,10 +177,15 @@ export const useApp = create<State>((set, get) => ({
     // A second init (the retry button, or StrictMode running the effect twice)
     // must not leave the previous set of listeners behind: every log line and
     // every toast would then arrive twice.
+    const generation = ++initGeneration;
     unsubscribe?.();
+    unsubscribe = null;
     // Registered before anything can fail: the download page must hear the job
-    // even when reading the settings below goes wrong.
-    unsubscribe = await subscribe({
+    // even when reading the settings below goes wrong. A rejected listener set
+    // (the event plugin refusing to start) used to reject init itself, and the
+    // shell then sat on the boot screen forever with no error and no retry: say
+    // what happened instead, so the error screen offers its retry button.
+    const dispose = await subscribe({
       onTrack: (state) =>
         set((current) => {
           const tracks = [...current.tracks];
@@ -229,7 +241,25 @@ export const useApp = create<State>((set, get) => ({
           progress.failed > 0 ? "error" : "success",
         );
       },
+    }).catch((error) => {
+      set({
+        ready: true,
+        needsToken: false,
+        initError: String((error as Error).message),
+        initErrorTitle: "app.eventsError",
+      });
+      return null;
     });
+
+    if (!dispose) return;
+
+    // A newer init (StrictMode's second run, or a retry) already owns the
+    // listeners: drop this duplicate set and leave the rest to that call.
+    if (generation !== initGeneration) {
+      dispose();
+      return;
+    }
+    unsubscribe = dispose;
 
     let settings: Settings;
     let hasToken: boolean;
@@ -237,7 +267,12 @@ export const useApp = create<State>((set, get) => ({
       [settings, hasToken] = await Promise.all([api.settings(), api.hasToken()]);
     } catch (error) {
       // Without this the shell stays on "Запускаю ym-dl…" forever.
-      set({ ready: true, needsToken: false, initError: String((error as Error).message) });
+      set({
+        ready: true,
+        needsToken: false,
+        initError: String((error as Error).message),
+        initErrorTitle: "app.settingsError",
+      });
       return;
     }
     set({ settings, settingsDraft: settings, needsToken: !hasToken, ready: true });

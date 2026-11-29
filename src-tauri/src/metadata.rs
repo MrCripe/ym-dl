@@ -331,9 +331,24 @@ struct DeezerAlbum {
     title: String,
 }
 
+/// A value that can be dropped into a quoted Deezer term.
+///
+/// The two characters that would end the quoted value early are replaced by a
+/// space and the runs are collapsed, so a title with a quote in it still finds
+/// the track instead of producing a malformed query.
+fn deezer_term(value: &str) -> String {
+    value
+        .replace(['"', '\\'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 async fn deezer(http: &reqwest::Client, artist: &str, title: &str) -> Result<TagSuggestion> {
-    let query = if artist.trim().is_empty() {
-        title.to_string()
+    let artist = deezer_term(artist);
+    let title = deezer_term(title);
+    let query = if artist.is_empty() {
+        title
     } else {
         format!("artist:\"{artist}\" track:\"{title}\"")
     };
@@ -465,6 +480,21 @@ mod tests {
         assert_eq!(first.label.as_deref(), Some("Хронометр"));
         assert_eq!(first.genre.as_deref(), Some("Rock"));
         assert_eq!(first.filled(), 2);
+    }
+
+    /// Deezer reads a query language, not a plain string: a quote in a title used
+    /// to end the quoted term early and the request came back with nothing for a
+    /// perfectly ordinary track, which looked like an empty catalogue.
+    #[test]
+    fn deezer_terms_cannot_break_out_of_their_quotes() {
+        assert_eq!(
+            deezer_term("The \"Piano\" Man"),
+            "The Piano Man",
+            "кавычки должны исчезнуть из условия"
+        );
+        assert_eq!(deezer_term("AC\\DC"), "AC DC");
+        assert_eq!(deezer_term("  spaced   out  "), "spaced out");
+        assert_eq!(deezer_term(""), "");
     }
 
     /// A single-medium release must not get a "disc 1" tag: it is noise in every

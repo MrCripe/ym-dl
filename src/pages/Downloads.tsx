@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../lib/store";
 import { useT, useLang } from "../lib/i18n";
 import type { TrackState } from "../lib/api";
@@ -26,9 +26,55 @@ function formatBytes(value: number, lang: "ru" | "en"): string {
   return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
-export default function Downloads() {
+/**
+ * One row of the job list.
+ *
+ * Memoised on `track` alone: a job://track event copies the tracks array but
+ * replaces only the entry it changed, so every other row keeps its identity and
+ * skips the render. The row must therefore take no props it builds per render —
+ * a callback or a fresh object from the parent would defeat memo.
+ */
+const DownloadRow = memo(function DownloadRow({ track }: { track: TrackState }) {
   const t = useT();
   const lang = useLang();
+  const state = STATUS_ICON[track.status] ?? STATUS_ICON.pending;
+  const bytes =
+    track.status === "downloading" && track.totalBytes > 0
+      ? (track.doneBytes / track.totalBytes) * 100
+      : track.status === "ok"
+        ? 100
+        : 0;
+  return (
+    <div className={`download-row ${track.status}`}>
+      <span className="state-icon">
+        <Icon
+          name={state.icon}
+          className={state.spin ? "spin" : ""}
+          filled={track.status === "ok"}
+        />
+      </span>
+      <div className="grow stack" style={{ minWidth: 0 }}>
+        <span className="truncate md-body">{track.title || track.id}</span>
+        <span className="md-body-sm muted truncate">
+          {track.artist}
+          {track.message ? ` · ${track.message}` : ""}
+          {track.status === "downloading" && track.totalBytes > 0
+            ? ` · ${formatBytes(track.doneBytes, lang)} / ${formatBytes(track.totalBytes, lang)}`
+            : ""}
+        </span>
+        {track.status === "downloading" ? (
+          <div className="bar-wrap">
+            <Progress value={bytes} indeterminate={track.totalBytes === 0} />
+          </div>
+        ) : null}
+      </div>
+      <span className="md-body-sm muted">{t(`dl.status.${track.status}`)}</span>
+    </div>
+  );
+});
+
+export default function Downloads() {
+  const t = useT();
   const tracks = useApp((state) => state.tracks);
   const progress = useApp((state) => state.progress);
   const logs = useApp((state) => state.logs);
@@ -352,42 +398,9 @@ export default function Downloads() {
         <Progress value={percent} />
 
         <div className="download-list" style={{ marginTop: 16 }}>
-          {visible.map((track) => {
-            const state = STATUS_ICON[track.status] ?? STATUS_ICON.pending;
-            const bytes =
-              track.status === "downloading" && track.totalBytes > 0
-                ? (track.doneBytes / track.totalBytes) * 100
-                : track.status === "ok"
-                  ? 100
-                  : 0;
-            return (
-              <div key={`${track.id}-${track.index}`} className={`download-row ${track.status}`}>
-                <span className="state-icon">
-                  <Icon
-                    name={state.icon}
-                    className={state.spin ? "spin" : ""}
-                    filled={track.status === "ok"}
-                  />
-                </span>
-                <div className="grow stack" style={{ minWidth: 0 }}>
-                  <span className="truncate md-body">{track.title || track.id}</span>
-                  <span className="md-body-sm muted truncate">
-                    {track.artist}
-                    {track.message ? ` · ${track.message}` : ""}
-                    {track.status === "downloading" && track.totalBytes > 0
-                      ? ` · ${formatBytes(track.doneBytes, lang)} / ${formatBytes(track.totalBytes, lang)}`
-                      : ""}
-                  </span>
-                  {track.status === "downloading" ? (
-                    <div className="bar-wrap">
-                      <Progress value={bytes} indeterminate={track.totalBytes === 0} />
-                    </div>
-                  ) : null}
-                </div>
-                <span className="md-body-sm muted">{t(`dl.status.${track.status}`)}</span>
-              </div>
-            );
-          })}
+          {visible.map((track) => (
+            <DownloadRow key={`${track.id}-${track.index}`} track={track} />
+          ))}
         </div>
 
         {logs.length ? (

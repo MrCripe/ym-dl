@@ -1,5 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
+import { ICON_FALLBACK, ICON_NAMES } from "../lib/icons";
+
 const FILLED: CSSProperties = {
   fontVariationSettings: '"FILL" 1, "wght" 500, "GRAD" 0, "opsz" 24',
 };
@@ -15,13 +17,16 @@ export function Icon({
   className?: string;
   size?: number;
 }) {
+  // A name the bundled subset cannot draw used to print as its own letters.
+  // A fallback glyph keeps the layout and says the icon is missing.
+  const glyph = ICON_NAMES.has(name) ? name : ICON_FALLBACK;
   return (
     <span
       aria-hidden
       className={`material-symbols-rounded ${className}`.trim()}
       style={{ ...(filled ? FILLED : undefined), ...(size ? { fontSize: size } : undefined) }}
     >
-      {name}
+      {glyph}
     </span>
   );
 }

@@ -3,6 +3,7 @@
 use crate::model::Track;
 use crate::api::{full_title, value_to_id};
 use aes::Aes128;
+use anyhow::Context;
 use ctr::cipher::{KeyIvInit, StreamCipher};
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
@@ -280,7 +281,10 @@ pub fn write_lyrics(path: &Path, text: &str) -> anyhow::Result<()> {
     write_lyrics_lofty(path, text)
 }
 
-fn write_lyrics_lofty(path: &Path, text: &str) -> anyhow::Result<()> {
+/// Temporary copy beside the file being rewritten: same stem and extension
+/// (the tagger guesses the container from the extension), hidden so a crash does
+/// not leave a second, playable-looking track in the folder.
+fn scratch_path(path: &Path, kind: &str) -> PathBuf {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -290,9 +294,74 @@ fn write_lyrics_lofty(path: &Path, text: &str) -> anyhow::Result<()> {
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .unwrap_or_else(|| "track".into());
-    let scratch = path.with_file_name(format!(".{stem}.lyrics{extension}"));
-    std::fs::copy(path, &scratch)?;
-    let result = (|| -> anyhow::Result<()> {
+    path.with_file_name(format!(".{stem}.{kind}{extension}"))
+}
+
+/// Clears the read-only attribute before a rewrite.
+///
+/// On Windows `std::fs::copy` carries the original's attributes onto the copy,
+/// and a read-only file refuses both the tagger's write and the replace with
+/// "access denied" while the folder itself is perfectly writable. Files copied
+/// from a CD or restored from a backup commonly have that attribute. On other
+/// systems a read-only file is the owner's decision, so it is left alone.
+#[cfg(windows)]
+fn make_writable(path: &Path) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        // Clippy warns because on Unix this makes a file world-writable. This
+        // function is Windows-only, where the read-only attribute is exactly what
+        // has to be cleared, and there is no narrower way to clear it.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn make_writable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Moves the finished copy over the original.
+///
+/// Windows answers "access denied" — not a sharing violation — when another
+/// handle still has the destination open: a player streaming the track, an
+/// antivirus reading it right after the write. That window is short, so the move
+/// is retried before giving up; the message that reaches the user names the file
+/// and the action, which the bare OS error never did.
+fn replace_file(scratch: &Path, target: &Path) -> anyhow::Result<()> {
+    let mut last_error = None;
+    for attempt in 0..4u64 {
+        match std::fs::rename(scratch, target) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                std::thread::sleep(std::time::Duration::from_millis(80 * (attempt + 1)));
+            }
+        }
+    }
+    let error = last_error.expect("the loop runs at least once");
+    Err(anyhow::anyhow!(
+        "файл «{}» не удалось заменить исправленной копией: {error}. \
+         Исходный файл не изменён. Чаще всего файл занят проигрывателем или антивирусом: \
+         закройте плеер и повторите; если не помогает — снимите с файла защиту от записи",
+        target.display()
+    ))
+}
+
+fn write_lyrics_lofty(path: &Path, text: &str) -> anyhow::Result<()> {
+    let scratch = scratch_path(path, "lyrics");
+    let outcome = (|| -> anyhow::Result<()> {
+        std::fs::copy(path, &scratch).with_context(|| {
+            format!(
+                "не удалось скопировать «{}» для записи текста (копия «{}»)",
+                path.display(),
+                scratch.display()
+            )
+        })?;
+        make_writable(&scratch)
+            .with_context(|| format!("не удалось снять защиту с «{}»", scratch.display()))?;
         let mut tagged = open_tagged(&scratch)?;
         let tag_type = tagged.primary_tag_type();
         if tagged.primary_tag().is_none() {
@@ -300,21 +369,24 @@ fn write_lyrics_lofty(path: &Path, text: &str) -> anyhow::Result<()> {
         }
         let tag = tagged.primary_tag_mut().expect("tag just ensured");
         tag.insert_text(ItemKey::Lyrics, text.to_string());
-        tagged.save_to_path(&scratch, WriteOptions::default())?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => {
-            crate::mp4::repair_chunk_offsets(path, &scratch)?;
-            if !crate::transcode::decodes(&scratch) {
-                let _ = std::fs::remove_file(&scratch);
-                anyhow::bail!("файл после записи текста перестал читаться");
-            }
-            std::fs::rename(&scratch, path)?;
-            Ok(())
+        tagged
+            .save_to_path(&scratch, WriteOptions::default())
+            .with_context(|| {
+                format!("не удалось записать текст в копию «{}»", scratch.display())
+            })?;
+        crate::mp4::repair_chunk_offsets(path, &scratch)?;
+        if !crate::transcode::decodes(&scratch) {
+            anyhow::bail!("файл «{}» после записи текста перестал читаться", path.display());
         }
+        make_writable(path)
+            .with_context(|| format!("не удалось снять защиту с «{}»", path.display()))?;
+        replace_file(&scratch, path)
+    })();
+    match outcome {
+        Ok(()) => Ok(()),
         Err(error) => {
             let _ = std::fs::remove_file(&scratch);
+            crate::startup_log::write(&format!("[lyrics] «{}»: {error:#}", path.display()));
             Err(error)
         }
     }
@@ -323,32 +395,40 @@ fn write_lyrics_lofty(path: &Path, text: &str) -> anyhow::Result<()> {
 fn write_tags_lofty(path: &Path, payload: &TagPayload<'_>) -> anyhow::Result<()> {
     // Work on a copy: if the tagger damages the container the original audio is
     // still intact and can be kept instead of shipping a file that will not play.
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| format!(".{ext}"))
-        .unwrap_or_default();
-    let stem = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().to_string())
-        .unwrap_or_else(|| "track".into());
-    let scratch = path.with_file_name(format!(".{stem}.tagging{extension}"));
-    std::fs::copy(path, &scratch)?;
-    let result = tag_in_place_lofty(&scratch, payload);
-    match result {
-        Ok(()) => {
-            // An MP4 whose `moov` sits before `mdat` has its chunk offsets left
-            // pointing at the old audio position after the tag block grows.
-            crate::mp4::repair_chunk_offsets(path, &scratch)?;
-            if !crate::transcode::decodes(&scratch) {
-                let _ = std::fs::remove_file(&scratch);
-                anyhow::bail!("файл после записи тегов перестал читаться");
-            }
-            std::fs::rename(&scratch, path)?;
-            Ok(())
+    let scratch = scratch_path(path, "tagging");
+    let outcome = (|| -> anyhow::Result<()> {
+        std::fs::copy(path, &scratch).with_context(|| {
+            format!(
+                "не удалось скопировать «{}» для записи тегов (копия «{}»)",
+                path.display(),
+                scratch.display()
+            )
+        })?;
+        make_writable(&scratch)
+            .with_context(|| format!("не удалось снять защиту с «{}»", scratch.display()))?;
+        tag_in_place_lofty(&scratch, payload).with_context(|| {
+            format!("не удалось переписать теги в копии «{}»", scratch.display())
+        })?;
+        // An MP4 whose `moov` sits before `mdat` has its chunk offsets left
+        // pointing at the old audio position after the tag block grows.
+        crate::mp4::repair_chunk_offsets(path, &scratch)?;
+        if !crate::transcode::decodes(&scratch) {
+            anyhow::bail!("файл «{}» после записи тегов перестал читаться", path.display());
         }
+        // A read-only destination refuses the replace on Windows. The file is
+        // rewritten because the user asked for it, so the attribute goes first.
+        make_writable(path)
+            .with_context(|| format!("не удалось снять защиту с «{}»", path.display()))?;
+        replace_file(&scratch, path)
+    })();
+    match outcome {
+        Ok(()) => Ok(()),
         Err(error) => {
+            // This used to reach the editor as "Отказано в доступе. (os error 5)"
+            // and nothing else: the step, the path and the OS error go to the log
+            // so the cause is readable on a machine with no console.
             let _ = std::fs::remove_file(&scratch);
+            crate::startup_log::write(&format!("[tags] «{}»: {error:#}", path.display()));
             Err(error)
         }
     }
@@ -366,6 +446,35 @@ fn open_tagged(path: &Path) -> anyhow::Result<lofty::file::TaggedFile> {
         probe
     };
     Ok(probe.read()?)
+}
+
+/// The format a cover is announced as, from its magic bytes.
+///
+/// The editor accepts PNG, JPEG, GIF and WebP, and this used to call everything
+/// that was not PNG a JPEG: a player that trusts the declared type then shows
+/// nothing at all for a GIF or WebP cover.
+fn picture_mime(bytes: &[u8]) -> lofty::picture::MimeType {
+    use lofty::picture::MimeType;
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => MimeType::Png,
+        [b'G', b'I', b'F', b'8', ..] => MimeType::Gif,
+        // RIFF also covers WAV and AVI, so the WebP tag is checked too. lofty has
+        // no WebP variant; the free-form name is what players read.
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => {
+            MimeType::Unknown("image/webp".to_string())
+        }
+        _ => MimeType::Jpeg,
+    }
+}
+
+/// Writes one text tag, or removes it when the payload carries no value.
+fn text_tag(tag: &mut Tag, key: ItemKey, value: Option<String>) {
+    match value.filter(|text| !text.is_empty()) {
+        Some(text) => {
+            tag.insert_text(key, text);
+        }
+        None => tag.remove_key(&key),
+    }
 }
 
 pub fn tag_in_place_lofty(path: &Path, payload: &TagPayload<'_>) -> anyhow::Result<()> {
@@ -389,27 +498,32 @@ pub fn tag_in_place_lofty(path: &Path, payload: &TagPayload<'_>) -> anyhow::Resu
             join_artists(&payload.album_artist, payload.compatibility_level),
         );
     }
-    if let Some(year) = payload.year {
-        tag.set_year(year as u32);
+    // The payload is the whole desired state, not a patch: the copy being written
+    // still carries the old tag block, so a field the editor cleared has to be
+    // removed explicitly. Leaving it alone is what made a cleared genre, year or
+    // text come back on the next scan.
+    match payload.year {
+        Some(year) => tag.set_year(year as u32),
+        None => tag.remove_year(),
     }
-    if let Some(number) = payload.track_number {
-        tag.set_track(number);
-    }
-    if let Some(disc) = payload.disc_number {
-        tag.set_disk(disc);
-    }
-    if let Some(genre) = payload.genre.clone().filter(|g| !g.is_empty()) {
-        tag.set_genre(genre);
-    }
-    if let Some(isrc) = payload.isrc.clone().filter(|code| !code.is_empty()) {
-        tag.insert_text(ItemKey::Isrc, isrc);
-    }
-    if let Some(label) = payload.label.clone().filter(|text| !text.is_empty()) {
-        tag.insert_text(ItemKey::Label, label);
-    }
-    if let Some(composer) = payload.composer.clone().filter(|text| !text.is_empty()) {
-        tag.insert_text(ItemKey::Composer, composer);
-    }
+    // Track and disc are plain numbers; the year needs its own pair because
+    // lofty keeps it in `date` on some formats and `year` on others.
+    text_tag(
+        tag,
+        ItemKey::TrackNumber,
+        payload.track_number.map(|n| n.to_string()),
+    );
+    text_tag(
+        tag,
+        ItemKey::DiscNumber,
+        payload.disc_number.map(|n| n.to_string()),
+    );
+    text_tag(tag, ItemKey::Genre, payload.genre.clone());
+    text_tag(tag, ItemKey::Isrc, payload.isrc.clone());
+    text_tag(tag, ItemKey::Label, payload.label.clone());
+    text_tag(tag, ItemKey::Composer, payload.composer.clone());
+    text_tag(tag, ItemKey::Lyrics, payload.lyrics.clone());
+    text_tag(tag, ItemKey::Comment, Some(payload.url.clone()));
     if let Some(explicit) = payload.explicit {
         // The tag is a free-form string across formats; `1` is what players read.
         tag.insert_text(
@@ -417,21 +531,10 @@ pub fn tag_in_place_lofty(path: &Path, payload: &TagPayload<'_>) -> anyhow::Resu
             if explicit { "1".to_string() } else { "0".to_string() },
         );
     }
-    if let Some(lyrics) = payload.lyrics.clone().filter(|l| !l.is_empty()) {
-        tag.insert_text(ItemKey::Lyrics, lyrics);
-    }
-    if !payload.url.is_empty() {
-        tag.insert_text(ItemKey::Comment, payload.url.clone());
-    }
     if let Some(cover) = payload.cover.clone() {
-        let mime = if cover.starts_with(&[0x89, b'P', b'N', b'G']) {
-            lofty::picture::MimeType::Png
-        } else {
-            lofty::picture::MimeType::Jpeg
-        };
         let picture = lofty::picture::Picture::new_unchecked(
             lofty::picture::PictureType::CoverFront,
-            Some(mime),
+            Some(picture_mime(&cover)),
             None,
             cover,
         );
@@ -538,9 +641,26 @@ pub fn read_file_metadata(path: &Path) -> anyhow::Result<FileMetadata> {
 /// picture drops the one that was there. Reading it back first is what keeps a
 /// cover from disappearing the moment someone fixes a typo in a title.
 pub fn read_cover(path: &Path) -> Option<Vec<u8>> {
+    // FLAC keeps pictures in their own metadata block, outside the tag. A lookup
+    // through the tag block finds nothing there, which is why every FLAC row
+    // showed the placeholder while MP3 and M4A files worked.
+    if let Ok(mut file) = std::fs::File::open(path) {
+        if let Ok(flac) = lofty::flac::FlacFile::read_from(&mut file, Default::default()) {
+            use lofty::ogg::OggPictureStorage;
+            if let Some((picture, _)) = flac.pictures().first() {
+                return Some(picture.data().to_vec());
+            }
+        }
+    }
     let tagged = open_tagged(path).ok()?;
-    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
-    tag.pictures().first().map(|picture| picture.data().to_vec())
+    // Every tag, not just the primary one: a file can carry an ID3 block next to
+    // a Vorbis comment, and the picture lives in whichever one the tagger that
+    // wrote the file preferred. `tags()` already contains the primary tag.
+    tagged
+        .tags()
+        .iter()
+        .find_map(|tag| tag.pictures().first())
+        .map(|picture| picture.data().to_vec())
 }
 
 /// The Yandex track id hidden in a page URL, e.g.
@@ -797,6 +917,62 @@ mod tag_tests {
         }
     }
 
+    /// A file restored from a backup or copied off a CD carries the read-only
+    /// attribute, and `std::fs::copy` copies it onto the scratch file. The tagger
+    /// then answers "Отказано в доступе. (os error 5)" while the folder itself is
+    /// writable — exactly what the editor reported. The rewrite has to clear the
+    /// attribute on both ends instead of refusing.
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_file_can_still_be_tagged() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("ymdl-readonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = make_m4a(&dir, false);
+        let file = dir.join("track.m4a");
+        std::fs::copy(&source, &file).unwrap();
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+
+        write_tags(&file, &payload_with_cover())
+            .expect("файл с защитой от записи должен перетегироваться");
+
+        let summary = read_tags(&file).expect("файл должен перечитаться");
+        assert!(summary.contains("название=\"Название\""), "{summary}");
+        // The rewritten file is ours: leaving the attribute on it would refuse
+        // the next save for the same reason.
+        assert!(
+            !std::fs::metadata(&file).unwrap().permissions().readonly(),
+            "файл остался только для чтения"
+        );
+
+        make_writable(&file).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The editor accepts PNG, JPEG, GIF and WebP, and every one of them was
+    /// announced as JPEG: a player that trusts the declared type shows nothing
+    /// for a GIF or a WebP cover.
+    #[test]
+    fn the_cover_mime_follows_the_magic_bytes() {
+        use lofty::picture::MimeType;
+        assert_eq!(picture_mime(&[0x89, b'P', b'N', b'G', 0]), MimeType::Png);
+        assert_eq!(picture_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), MimeType::Jpeg);
+        assert_eq!(picture_mime(b"GIF89a\x01\x00"), MimeType::Gif);
+        assert_eq!(
+            picture_mime(b"RIFF\x00\x00\x00\x00WEBPVP8 "),
+            MimeType::Unknown("image/webp".into())
+        );
+        // RIFF also covers WAV and AVI; only WebP is a picture.
+        assert_eq!(
+            picture_mime(b"RIFF\x00\x00\x00\x00WAVEfmt "),
+            MimeType::Jpeg
+        );
+    }
+
     /// Timed lyrics are the point of the LRC option: the timestamps have to reach
     /// the file, not just some lyrics text.
     #[test]
@@ -915,6 +1091,106 @@ mod tag_tests {
         assert!(summary.contains("обложка=1"), "обложка потерялась: {summary}");
         assert!(summary.contains("лирикс=да"), "лирикс потерялся: {summary}");
         assert!(crate::transcode::decodes(&flac), "flac после тегов не декодируется");
+
+        // The library reads the picture back for the row and again before a tag
+        // rewrite: a FLAC keeps it in its own block rather than in the tag.
+        assert_eq!(
+            read_cover(&flac).as_deref(),
+            Some(tiny_png().as_slice()),
+            "обложка FLAC не читается обратно"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A field the editor cleared has to disappear from the file. The tag block is
+    /// rewritten from a copy, so treating "not set" as "leave it" kept the old
+    /// value and the next scan brought it back into the row.
+    #[test]
+    fn a_cleared_field_is_removed_from_the_file() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("ymdl-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = make_flac_in_mp4(&dir);
+        let flac = source.with_extension("flac");
+        crate::mp4::extract_flac(&source, &flac).expect("FLAC должен извлечься из mp4");
+
+        write_tags(&flac, &payload_with_cover()).expect("теги должны записаться");
+        let written = read_file_metadata(&flac).expect("файл должен перечитаться");
+        assert_eq!(written.track_number, Some(3), "номер не записался");
+        assert_eq!(written.disc_number, Some(1), "диск не записался");
+
+        let mut cleared = payload_with_cover();
+        cleared.year = None;
+        cleared.track_number = None;
+        cleared.disc_number = None;
+        cleared.genre = Some(String::new());
+        cleared.lyrics = None;
+        write_tags(&flac, &cleared).expect("пустые поля должны записаться");
+
+        let meta = read_file_metadata(&flac).expect("файл должен перечитаться");
+        assert_eq!(meta.year, None, "год не стёрся: {:?}", meta.year);
+        assert_eq!(
+            meta.track_number, None,
+            "номер не стёрся: {:?}",
+            meta.track_number
+        );
+        assert_eq!(
+            meta.disc_number, None,
+            "диск не стёрся: {:?}",
+            meta.disc_number
+        );
+        assert_eq!(meta.genre, "", "жанр не стёрся: {:?}", meta.genre);
+        assert_eq!(meta.lyrics, "", "текст не стёрся: {:?}", meta.lyrics);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MP4 keeps the number in a binary `trkn` atom, not in a text item, so the
+    /// same write and the same clear have to be proven there too: lofty maps
+    /// `ItemKey::TrackNumber` onto `trkn` (`mp4/ilst/mod.rs`, `convert_to_uint`).
+    /// `write_tags` refuses a file that stopped decoding, so a successful call
+    /// is also the proof that the atom stayed valid.
+    #[test]
+    fn numbers_are_written_and_cleared_in_an_mp4() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("ymdl-mp4-numbers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = make_m4a(&dir, true);
+
+        write_tags(&target, &payload_with_cover()).expect("теги должны записаться");
+        let written = read_file_metadata(&target).expect("файл должен перечитаться");
+        assert_eq!(written.track_number, Some(3), "trkn не записался");
+        assert_eq!(written.disc_number, Some(1), "disk не записался");
+        assert!(
+            crate::transcode::decodes(&target),
+            "mp4 после тегов не декодируется"
+        );
+
+        let mut cleared = payload_with_cover();
+        cleared.track_number = None;
+        cleared.disc_number = None;
+        write_tags(&target, &cleared).expect("пустые номера должны записаться");
+
+        let meta = read_file_metadata(&target).expect("файл должен перечитаться");
+        assert_eq!(
+            meta.track_number, None,
+            "trkn не стёрся: {:?}",
+            meta.track_number
+        );
+        assert_eq!(
+            meta.disc_number, None,
+            "disk не стёрся: {:?}",
+            meta.disc_number
+        );
+        assert!(
+            crate::transcode::decodes(&target),
+            "mp4 после стирания номеров не декодируется"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
