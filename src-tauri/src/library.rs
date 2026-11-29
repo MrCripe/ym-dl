@@ -109,7 +109,11 @@ pub fn connect() -> Result<Connection> {
     let connection = Connection::open(&path)
         .with_context(|| format!("не удалось открыть {}", path.display()))?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    // `journal_mode` writes to the database, so every connection used to take a
+    // write lock just to open. The library screen asks for one cover per row,
+    // and those concurrent opens made some of them time out — a missing cover
+    // that looked random. The mode is persisted in the file, so setting it once
+    // when the schema is created is enough.
     let version: i64 =
         connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version >= SCHEMA_VERSION {

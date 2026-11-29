@@ -40,6 +40,15 @@ type State = {
   portable: boolean;
   /** The library track currently in the player, if any. */
   playing: LibraryTrack | null;
+  /**
+   * What "next" and "previous" walk through: the list as the user sees it,
+   * captured at the moment of the click. Keeping it separate from the screen
+   * means a filter typed after playback started does not reshuffle the player.
+   */
+  playlist: LibraryTrack[];
+  playIndex: number;
+  playNext: () => void;
+  playPrev: () => void;
   /// Kept in the store so the player bar survives navigation without restarting.
   paused: boolean;
   /// Bumped on every "play this" click. Clicking the row that is already in the
@@ -74,7 +83,7 @@ type State = {
   loadHistory: () => Promise<void>;
   clearHistory: () => Promise<void>;
   setJobPaused: (paused: boolean) => void;
-  setPlaying: (track: LibraryTrack | null) => void;
+  setPlaying: (track: LibraryTrack | null, list?: LibraryTrack[]) => void;
   setPaused: (paused: boolean) => void;
 
   init: () => Promise<void>;
@@ -137,6 +146,8 @@ export const useApp = create<State>((set, get) => ({
   updateProgress: null,
   portable: false,
   playing: null,
+  playlist: [],
+  playIndex: -1,
   paused: false,
   playNonce: 0,
   queue: [],
@@ -263,9 +274,34 @@ export const useApp = create<State>((set, get) => ({
 
   setPage: (page) => set({ page }),
 
-  setPlaying: (track) => {
+  setPlaying: (track, list) => {
     // A new track always starts from the top, playing.
-    set((current) => ({ playing: track, paused: false, playNonce: current.playNonce + 1 }));
+    set((current) => {
+      // A row click hands over the list it was in; a close button passes no
+      // list, and then the previous one is kept so "next" still works.
+      const playlist = list ?? current.playlist;
+      const playIndex = track ? playlist.findIndex((entry) => entry.id === track.id) : -1;
+      return {
+        playing: track,
+        playlist,
+        playIndex,
+        paused: false,
+        playNonce: current.playNonce + 1,
+      };
+    });
+  },
+
+  playNext: () => {
+    const { playlist, playIndex } = get();
+    const next = playlist[playIndex + 1];
+    // The end of the list is not an error: playback simply stops there.
+    if (next) get().setPlaying(next, playlist);
+  },
+
+  playPrev: () => {
+    const { playlist, playIndex } = get();
+    const previous = playlist[playIndex - 1];
+    if (previous) get().setPlaying(previous, playlist);
   },
 
   setPaused: (paused) => set({ paused }),
@@ -648,7 +684,10 @@ export const useApp = create<State>((set, get) => ({
  * anything between `music.yandex.` and the next whitespace is a candidate.
  */
 export function linksIn(text: string): string[] {
-  const found = text.match(/https?:\/\/[^\s"'<>]*music\.yandex\.[^\s"'<>]*/g) ?? [];
+  // The scheme is optional: a link pasted from a chat arrives as
+  // "music.yandex.ru/album/…", and requiring "https://" silently dropped it.
+  const found =
+    text.match(/(?:https?:\/\/)?(?:www\.)?music\.yandex\.[a-z]+\/[^\s"'<>]*/g) ?? [];
   const seen = new Set<string>();
   const urls: string[] = [];
   for (const raw of found) {

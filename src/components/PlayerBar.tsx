@@ -32,6 +32,13 @@ export default function PlayerBar() {
   // A second click on the same row has to restart the track, and `playing` alone
   // cannot tell that click apart from a re-render.
   const playNonce = useApp((state) => state.playNonce);
+  const playNext = useApp((state) => state.playNext);
+  const playPrev = useApp((state) => state.playPrev);
+  const canPrev = useApp((state) => state.playIndex > 0);
+  const canNext = useApp((state) => {
+    const { playlist, playIndex } = state;
+    return playIndex >= 0 && playIndex + 1 < playlist.length;
+  });
   const [error, setError] = useState(false);
 
   useEffect(() => {
@@ -99,15 +106,25 @@ export default function PlayerBar() {
         ref={audio}
         onTimeUpdate={(event) => setProgress(event.currentTarget.currentTime)}
         onLoadedMetadata={(event) => setDuration(event.currentTarget.duration || 0)}
-        onEnded={() => setPaused(true)}
+        // The next track starts on its own; at the end of the list the player
+        // just stops, which is what a plain player does.
+        onEnded={() => {
+          if (canNext) {
+            playNext();
+          } else {
+            setPaused(true);
+          }
+        }}
         onError={() => setError(true)}
       />
+      <IconButton icon="skip_previous" label={t("lib.prev")} size="small" disabled={!canPrev} onClick={playPrev} />
       <IconButton
         icon={paused ? "play_arrow" : "pause"}
         label={paused ? t("lib.play") : t("lib.pause")}
         variant="filled"
         onClick={toggle}
       />
+      <IconButton icon="skip_next" label={t("lib.next")} size="small" disabled={!canNext} onClick={playNext} />
       <div className="player-names">
         <span className="lib-title">{playing.title}</span>
         <span className="lib-meta">

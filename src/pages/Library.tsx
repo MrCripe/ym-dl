@@ -230,7 +230,7 @@ export default function Library() {
                 key={track.id}
                 track={track}
                 busy={busyId === track.id || Boolean(upgradeJob?.running)}
-                onPlay={() => useApp.getState().setPlaying(track)}
+                onPlay={() => useApp.getState().setPlaying(track, tracks)}
                 onEdit={() => setEditing(track)}
                 onUpgrade={() => void upgrade(track)}
                 onDelete={() => void remove(track)}
@@ -272,7 +272,8 @@ function CoverButton({ track }: { track: LibraryTrack }) {
         if (alive) setCover(value);
       })
       .catch(() => {
-        coverCache.set(track.id, null);
+        // Not cached: a failed read is not "this file has no cover". Caching it
+        // made one timeout hide the picture until the app restarted.
         if (alive) setCover(null);
       });
     return () => {

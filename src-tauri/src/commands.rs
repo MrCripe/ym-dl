@@ -748,7 +748,22 @@ fn cover_of(id: i64) -> Result<Option<String>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    Ok(crate::audio::read_cover(&path).map(|bytes| crate::image::data_url(&bytes)))
+    if let Some(bytes) = crate::audio::read_cover(&path) {
+        return Ok(Some(crate::image::data_url(&bytes)));
+    }
+    // No picture in the tag block: a `cover.jpg` beside the file is what many
+    // downloads leave, and it is the same picture the players use.
+    for name in [crate::sidecar::COVER_NAME, "folder.jpg", "Folder.jpg"] {
+        let sidecar = path.with_file_name(name);
+        if sidecar.is_file() {
+            if let Ok(bytes) = std::fs::read(&sidecar) {
+                if !bytes.is_empty() {
+                    return Ok(Some(crate::image::data_url(&bytes)));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Replaces the embedded cover with the image at `path`.

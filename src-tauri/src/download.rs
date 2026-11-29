@@ -604,8 +604,14 @@ pub struct UpgradeOutcome {
     pub path: Option<String>,
 }
 
+/// Whether a codec is already lossless, whatever spelling the caller has:
+/// the registry stores "FLAC"/"MP3"/"AAC" and the service answers with
+/// lowercase names. An already-lossless file needs no re-download.
 fn is_lossless(codec: &str) -> bool {
-    matches!(codec, "flac" | "flac-mp4")
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "flac" | "flac-mp4" | "flac-m4a"
+    )
 }
 
 /// Whether the offered stream is actually better than the file on disk.
@@ -614,7 +620,7 @@ fn is_lossless(codec: &str) -> bool {
 /// lossy streams are compared by bitrate, with a small margin so that a track
 /// already at 192 kbps is not re-downloaded for a nominal 193.
 fn is_better(existing_codec: &str, existing_bitrate: u32, new_codec: &str, new_bitrate: u32) -> bool {
-    let existing_lossless = is_lossless(existing_codec) || existing_codec.eq_ignore_ascii_case("flac");
+    let existing_lossless = is_lossless(existing_codec);
     let new_lossless = is_lossless(new_codec);
     if new_lossless && !existing_lossless {
         return true;
@@ -655,6 +661,17 @@ pub async fn upgrade_track(
     let old_path = PathBuf::from(&entry.path);
     if !old_path.is_file() {
         anyhow::bail!("файл не найден: {}", old_path.display());
+    }
+
+    // A FLAC on disk is already the best the service can offer, whatever the
+    // account says. Asking the network to confirm that costs one request per
+    // track on the whole-library pass, which is hundreds of them.
+    if is_lossless(&entry.codec) {
+        return Ok(UpgradeOutcome {
+            status: "best".into(),
+            detail: "уже лучшее: FLAC".into(),
+            path: None,
+        });
     }
 
     let info = client.download_info(&entry.track_id, "lossless").await?;
@@ -831,6 +848,14 @@ pub async fn upgrade_library(
         }
         progress.title = entry.title.clone();
         let _ = app.emit(EVENT_UPGRADE, progress.clone());
+        // Counted without a request: a library of FLAC would otherwise pay one
+        // network round trip per track to be told what the codec already says.
+        if is_lossless(&entry.codec) {
+            progress.best += 1;
+            progress.done += 1;
+            let _ = app.emit(EVENT_UPGRADE, progress.clone());
+            continue;
+        }
         match upgrade_track(&client, &settings, entry).await {
             Ok(outcome) if outcome.status == "upgraded" => progress.upgraded += 1,
             // "best" means the service has nothing better, which is not a failure.

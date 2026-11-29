@@ -135,18 +135,19 @@ export default function Home() {
   const addLinks = useApp((state) => state.addLinks);
   const toast = useApp((state) => state.toast);
 
+  // One field for both jobs: a pasted link is resolved, anything else is
+  // searched. Two boxes made people guess which one takes what.
   const [url, setUrl] = useState(settings?.lastUrl ?? "");
-  const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchResults | null>(null);
   const [searching, setSearching] = useState(false);
 
   // Search as the user types, with a pause: the catalogue endpoint is cheap but
   // not free, and a request per keystroke is how a search box gets rate limited.
   useEffect(() => {
-    const text = query.trim();
-    // Nothing to search: the previous answer must not stay on screen under an
-    // empty box, and the spinner has to go with it.
-    if (text.length < 2) {
+    const text = url.trim();
+    // A link is not a query: Enter resolves it, and searching for the URL
+    // itself would only answer "ничего не нашлось".
+    if (text.length < 2 || linksIn(text).length > 0) {
       setHits(null);
       setSearching(false);
       return;
@@ -170,7 +171,39 @@ export default function Home() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [query, toast]);
+  }, [url, toast]);
+
+  /**
+   * Enter and the main button.
+   *
+   * Several links are a batch and go into the queue; one link opens a preview;
+   * plain text is a catalogue search. Searching also happens while typing, so
+   * this only repeats it when the last keystroke was too recent for the pause.
+   */
+  const submit = async () => {
+    const text = url.trim();
+    if (!text || loading) return;
+    const links = linksIn(text);
+    if (links.length > 1) {
+      setHits(null);
+      await addLinks(text);
+      return;
+    }
+    if (links.length === 1) {
+      setHits(null);
+      setUrl(links[0]);
+      await resolve(links[0]);
+      return;
+    }
+    setSearching(true);
+    try {
+      setHits(await api.search(text));
+    } catch (error) {
+      toast(String((error as Error).message), "error");
+    } finally {
+      setSearching(false);
+    }
+  };
 
   const available = useMemo(
     () => source?.tracks.filter((track) => track.available).length ?? 0,
@@ -197,35 +230,6 @@ export default function Home() {
               {account.name || account.login}
             </Badge>
           ) : null}
-        </div>
-
-        {/* Search: without it the app only works if a link was copied from a
-            browser first. */}
-        <div className="search-box">
-          <TextField
-            value={query}
-            icon="search"
-            placeholder={t("home.searchPlaceholder")}
-            onChange={setQuery}
-            quiet
-            trailing={
-              query ? (
-                <IconButton
-                  icon="close"
-                  label={t("home.clear")}
-                  size="small"
-                  onClick={() => setQuery("")}
-                />
-              ) : undefined
-            }
-          />
-          {searching ? <p className="lib-hint">{t("home.searching")}</p> : null}
-          {!searching && hits ? <SearchResultsPanel results={hits} onPick={(link) => {
-            setUrl(link);
-            setQuery("");
-            setHits(null);
-            void resolve(link);
-          }} /> : null}
         </div>
 
         {/* What waits for "Начать": added but not downloading yet. */}
@@ -291,10 +295,10 @@ export default function Home() {
           <div className="source-input">
             <TextField
               value={url}
-              icon="link"
-              placeholder="https://music.yandex.ru/album/…"
+              icon="search"
+              placeholder={t("home.searchOrLink")}
               onChange={setUrl}
-              onEnter={() => url.trim() && resolve(url.trim())}
+              onEnter={() => void submit()}
               disabled={loading}
               quiet
               trailing={
@@ -303,7 +307,10 @@ export default function Home() {
                     icon="close"
                     label={t("home.clear")}
                     size="small"
-                    onClick={() => setUrl("")}
+                    onClick={() => {
+                      setUrl("");
+                      setHits(null);
+                    }}
                   />
                 ) : undefined
               }
@@ -336,7 +343,7 @@ export default function Home() {
             />
             <Button
               icon="search"
-              onClick={() => url.trim() && resolve(url.trim())}
+              onClick={() => void submit()}
               disabled={loading || !url.trim()}
             >
               {loading ? t("home.loading") : t("home.show")}
@@ -344,6 +351,20 @@ export default function Home() {
           </div>
 
           <p className="lib-hint">{t("home.linksHint")}</p>
+
+          {/* Results of a text query live in the same card as the field: one
+              entry point, one answer. */}
+          {searching ? <p className="lib-hint">{t("home.searching")}</p> : null}
+          {!searching && hits ? (
+            <SearchResultsPanel
+              results={hits}
+              onPick={(link) => {
+                setUrl(link);
+                setHits(null);
+                void resolve(link);
+              }}
+            />
+          ) : null}
 
           <div className="divider" />
 
