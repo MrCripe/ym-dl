@@ -387,8 +387,6 @@ export default function Home() {
             </Button>
           </div>
 
-          <p className="lib-hint">{t("home.linksHint")}</p>
-
           {/* Results of a text query live in the same card as the field: one
               entry point, one answer. */}
           {searching ? <p className="lib-hint">{t("home.searching")}</p> : null}
