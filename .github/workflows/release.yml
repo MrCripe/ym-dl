@@ -103,6 +103,20 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
+      # The macOS updater bundle (`.app.tar.gz`) exists for the in-app updater, not
+      # for people: the `.dmg` is what gets downloaded. Leaving both on the release
+      # page only makes the choice harder, so the tarball is removed after the
+      # manifest that references it has been written.
+      - name: Drop the macOS updater archive
+        if: matrix.platform == 'macos-latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets[].name' \
+            | grep -E '\.app\.tar\.gz$' \
+            | while read -r name; do gh release delete-asset "$TAG" "$name" --yes; done
+
       # A plain archive with the already-built program, for anyone who does not
       # want an installer.
       #

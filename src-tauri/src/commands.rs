@@ -847,6 +847,27 @@ pub async fn library_cover(id: i64) -> Result<Option<String>, String> {
         .map_err(|error| format!("{error}"))?
 }
 
+/// Covers already read in this run, keyed by path with the file's size and
+/// modification time.
+///
+/// Every library row asks for its cover, and each miss parses a whole tag block
+/// and base64-encodes the picture. Without this, scrolling the same list twice
+/// pays for the same files twice; the timestamp makes a replaced cover visible.
+static COVER_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, Option<String>>>> =
+    std::sync::Mutex::new(None);
+
+/// The cache key: a different file or a rewritten one gets a different key.
+fn cover_key(path: &std::path::Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|span| span.as_secs() as i64)
+        .unwrap_or(0);
+    Some(format!("{}|{}|{modified}", path.display(), meta.len()))
+}
+
 fn cover_of(id: i64) -> Result<Option<String>, String> {
     let entry = crate::library::get(id)
         .map_err(|error| format!("{error:#}"))?
@@ -855,8 +876,33 @@ fn cover_of(id: i64) -> Result<Option<String>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    if let Some(bytes) = crate::audio::read_cover(&path) {
-        return Ok(Some(crate::image::data_url(&bytes)));
+    let key = cover_key(&path);
+    if let Some(key) = &key {
+        if let Ok(slot) = COVER_CACHE.lock() {
+            if let Some(cached) = slot.as_ref().and_then(|cache| cache.get(key)) {
+                return Ok(cached.clone());
+            }
+        }
+    }
+    let found = read_cover_file(&path);
+    if let Some(key) = key {
+        if let Ok(mut slot) = COVER_CACHE.lock() {
+            // Bounded: a huge library must not turn into an unbounded picture
+            // store. Clearing wholesale is fine, the next pass refills it.
+            let cache = slot.get_or_insert_with(std::collections::HashMap::new);
+            if cache.len() > 4000 {
+                cache.clear();
+            }
+            cache.insert(key, found.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// Reads the cover from the tag block, then from a picture beside the file.
+fn read_cover_file(path: &std::path::Path) -> Option<String> {
+    if let Some(bytes) = crate::audio::read_cover(path) {
+        return Some(crate::image::data_url(&bytes));
     }
     // No picture in the tag block: a `cover.jpg` beside the file is what many
     // downloads leave, and it is the same picture the players use.
@@ -878,10 +924,10 @@ fn cover_of(id: i64) -> Result<Option<String>, String> {
             || bytes.starts_with(b"GIF8")
             || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"));
         if is_picture && !bytes.is_empty() {
-            return Ok(Some(crate::image::data_url(&bytes)));
+            return Some(crate::image::data_url(&bytes));
         }
     }
-    Ok(None)
+    None
 }
 
 /// Replaces the embedded cover with the image at `path`.

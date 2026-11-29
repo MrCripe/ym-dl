@@ -433,6 +433,11 @@ pub async fn suggest(http: &reqwest::Client, artist: &str, title: &str) -> TagSu
         suggestion.fill_from(result);
     }
     suggestion.sources.dedup();
+    // Nothing found anywhere: the caller then shows "ничего не нашлось" instead
+    // of a list of services that all answered with empty answers.
+    if suggestion.filled() == 0 {
+        suggestion.sources.clear();
+    }
     suggestion
 }
 
