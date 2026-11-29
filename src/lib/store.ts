@@ -70,6 +70,10 @@ type State = {
   history: HistoryEntry[];
   historySummary: HistorySummary | null;
   historyLoading: boolean;
+  /// Files the quality pass could not name, waiting for the user to pick the
+  /// catalogue match. Kept here so the dialog survives leaving the screen.
+  matchQueue: LibraryTrack[];
+  dropMatch: (id: number) => void;
   /// The library-wide quality upgrade, kept here so leaving the library screen
   /// does not hide a job that keeps running in the background.
   upgrade: UpgradeProgress | null;
@@ -157,6 +161,7 @@ export const useApp = create<State>((set, get) => ({
   historySummary: null,
   historyLoading: false,
   upgrade: null,
+  matchQueue: [],
   librarySort: "added",
   libraryDescending: true,
   libraryFilter: "",
@@ -204,6 +209,14 @@ export const useApp = create<State>((set, get) => ({
         );
       },
       onUpgrade: (progress) => set({ upgrade: progress }),
+      onNeedsMatch: (track) =>
+        set((current) =>
+          // One dialog per file: the pass can reach the same row twice only
+          // if the user restarts it, and a duplicate would open two dialogs.
+          current.matchQueue.some((queued) => queued.id === track.id)
+            ? {}
+            : { matchQueue: [...current.matchQueue, track] },
+        ),
       onUpgradeFinished: (progress) => {
         set({ upgrade: progress });
         const lang = get().settings?.language;
@@ -667,6 +680,9 @@ export const useApp = create<State>((set, get) => ({
   },
 
   dismissUpdate: () => set({ availableUpdate: null }),
+
+  dropMatch: (id) =>
+    set((current) => ({ matchQueue: current.matchQueue.filter((track) => track.id !== id) })),
 
   resetToken: async () => {
     await api.clearToken();

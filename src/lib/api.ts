@@ -336,6 +336,8 @@ export type JobEvents = {
   onFinished: (progress: JobProgress) => void;
   onResolve: (progress: { done: number; total: number }) => void;
   onUpgrade: (progress: UpgradeProgress) => void;
+  /// A file the quality pass could not name; the UI offers matches for it.
+  onNeedsMatch: (track: LibraryTrack) => void;
   onUpgradeFinished: (progress: UpgradeProgress) => void;
 };
 
@@ -349,6 +351,9 @@ export async function subscribe(handlers: JobEvents): Promise<UnlistenFn> {
       handlers.onResolve(event.payload),
     ),
     listen<UpgradeProgress>("library://upgrade", (event) => handlers.onUpgrade(event.payload)),
+    listen<LibraryTrack>("library://needs-match", (event) =>
+      handlers.onNeedsMatch(event.payload),
+    ),
     listen<UpgradeProgress>("library://upgrade-finished", (event) =>
       handlers.onUpgradeFinished(event.payload),
     ),

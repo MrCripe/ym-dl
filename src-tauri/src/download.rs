@@ -23,6 +23,8 @@ pub const EVENT_LOG: &str = "job://log";
 pub const EVENT_FINISHED: &str = "job://finished";
 /// Library-wide quality upgrade: per-track progress, then the final summary.
 pub const EVENT_UPGRADE: &str = "library://upgrade";
+/// A file the pass cannot name: the UI offers the catalogue matches for it.
+pub const EVENT_NEEDS_MATCH: &str = "library://needs-match";
 pub const EVENT_UPGRADE_FINISHED: &str = "library://upgrade-finished";
 
 const BATCH: usize = 100;
@@ -949,6 +951,18 @@ pub async fn upgrade_library(
         }
         progress.title = entry.title.clone();
         let _ = app.emit(EVENT_UPGRADE, progress.clone());
+        // No catalogue id: the pass cannot check this file, and the user is the
+        // only one who can say which track it is. Asking right when the pass
+        // reaches it is what the whole "найти трек" feature is for.
+        if entry.track_id.trim().is_empty() {
+            if settings.search_missing {
+                let _ = app.emit(EVENT_NEEDS_MATCH, entry.clone());
+            }
+            progress.failed += 1;
+            progress.done += 1;
+            let _ = app.emit(EVENT_UPGRADE, progress.clone());
+            continue;
+        }
         // Counted without a request: a library of FLAC would otherwise pay one
         // network round trip per track to be told what the codec already says.
         if is_lossless(&entry.codec) {

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { createPortal } from "react-dom";
 import {
   api,
   type LibrarySort,
@@ -52,6 +53,11 @@ export default function Library() {
   // A file with no catalogue id: the quality pass cannot check it, so the user
   // picks the matching track once and the row stops being a special case.
   const [matching, setMatching] = useState<LibraryTrack | null>(null);
+  // Files the background pass could not name. They arrive as a queue, so a
+  // library of hand-added files asks once per file instead of once per run.
+  const matchQueue = useApp((state) => state.matchQueue);
+  const dropMatch = useApp((state) => state.dropMatch);
+  const queuedMatch = matchQueue[0] ?? null;
   const [busyId, setBusyId] = useState<number | null>(null);
   // Only the newest answer may touch the list: two queries in flight (a fast
   // one for "ba", a slow one for "ban") would otherwise finish out of order and
@@ -250,12 +256,17 @@ export default function Library() {
         )}
       </div>
 
-      {matching ? (
+      {matching ?? queuedMatch ? (
         <TrackMatcher
-          track={matching}
-          onClose={() => setMatching(null)}
+          key={(matching ?? queuedMatch)!.id}
+          track={(matching ?? queuedMatch)!}
+          onClose={() => {
+            if (matching) setMatching(null);
+            else if (queuedMatch) dropMatch(queuedMatch.id);
+          }}
           onDone={async () => {
-            setMatching(null);
+            if (matching) setMatching(null);
+            else if (queuedMatch) dropMatch(queuedMatch.id);
             await load();
           }}
         />
@@ -592,7 +603,9 @@ function TagEditor({
     }
   };
 
-  return (
+  // Rendered into `body`: a fixed overlay inside the animated page gets the
+  // page as its containing block, so it is clipped instead of scrolling.
+  return createPortal(
     <div
       className="modal-scrim"
       role="dialog"
@@ -728,7 +741,8 @@ function TagEditor({
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -795,7 +809,7 @@ function TrackMatcher({
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="modal-scrim"
       role="dialog"
@@ -851,7 +865,8 @@ function TrackMatcher({
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
