@@ -703,9 +703,23 @@ pub async fn upgrade_track(
         _ => "lossless",
     };
 
-    // A lossless file is already better than any target on the scale, including
-    // the MP3 one: nothing to fetch, and asking the network to confirm that
-    // costs one request per track on the whole-library pass.
+    // Already at the target: nothing to fetch. A lossless file beats every
+    // entry on the scale, and an MP3 320 file would otherwise look worse than
+    // the lossless stream it was made from and be re-downloaded on every pass.
+    if is_lossless(&entry.codec) {
+        return Ok(UpgradeOutcome {
+            status: "best".into(),
+            detail: "уже лучшее: FLAC".into(),
+            path: None,
+        });
+    }
+    if settings.quality == 2 && entry.codec.eq_ignore_ascii_case("MP3") && entry.bitrate >= 320 {
+        return Ok(UpgradeOutcome {
+            status: "best".into(),
+            detail: "уже лучшее: MP3 320".into(),
+            path: None,
+        });
+    }
     if is_lossless(&entry.codec) {
         return Ok(UpgradeOutcome {
             status: "best".into(),
@@ -1262,11 +1276,14 @@ impl Job {
                     }
                 }
                 for (title, paths) in by_title {
+                    // Complete means complete on disk: a track that failed or was
+                    // skipped is missing from the folder, so the list is not the
+                    // album even though it was selected as one.
                     let full = self
                         .batches
                         .iter()
                         .find(|batch| batch.title == title)
-                        .map(|batch| batch.full)
+                        .map(|batch| batch.full && batch.track_ids.len() == paths.len())
                         .unwrap_or(false);
                     if shared.settings.m3u_full_only && !full {
                         shared.log(

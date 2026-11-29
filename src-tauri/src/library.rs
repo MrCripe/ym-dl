@@ -18,6 +18,18 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Distinguishes a missing key from an explicit `null`.
+///
+/// `Option<Option<T>>` with `#[serde(default)]` alone folds both into `None`;
+/// this keeps `null` as `Some(None)` so the caller can clear a tag.
+fn double_option<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// One downloaded file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,9 +75,15 @@ pub struct TagPatch {
     pub album_artist: Option<String>,
     pub album: Option<String>,
     pub genre: Option<String>,
-    pub year: Option<i32>,
-    pub track_number: Option<u32>,
-    pub disc_number: Option<u32>,
+    /// `Some(None)` clears the tag, `None` keeps what the file has. A plain
+    /// `Option` cannot tell "leave it" from "erase it", and the editor needs
+    /// both: a cleared field must remove the value instead of keeping it.
+    #[serde(default, deserialize_with = "double_option")]
+    pub year: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub track_number: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub disc_number: Option<Option<u32>>,
     pub isrc: Option<String>,
     pub label: Option<String>,
     pub composer: Option<String>,
@@ -137,9 +155,20 @@ pub fn connect() -> Result<Connection> {
     // and those concurrent opens made some of them time out — a missing cover
     // that looked random. The mode is persisted in the file, so setting it once
     // when the schema is created is enough.
+    // A database restored from a backup can sit in rollback mode even though this
+    // build created it in WAL; the check is a read, and the mode is stored in the
+    // file, so setting it once here keeps the concurrent opens from timing out.
+    let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        connection.execute_batch("PRAGMA journal_mode = WAL;")?;
+    }
     let version: i64 =
         connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version >= SCHEMA_VERSION {
+        // A column added after this schema version would never reach an existing
+        // file if this returned early: the check is one PRAGMA and a no-op when
+        // nothing is missing.
+        add_missing_columns(&connection)?;
         return Ok(connection);
     }
     connection.execute_batch(
@@ -212,10 +241,15 @@ const LATE_COLUMNS: &[(&str, &str)] = &[
 ];
 
 fn add_missing_columns(connection: &Connection) -> Result<()> {
-    let mut statement = connection.prepare("PRAGMA table_info(tracks)")?;
-    let existing: std::collections::HashSet<String> = statement
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<_>>()?;
+    // The statement has to die before the ALTERs run: SQLite refuses a schema
+    // change while a read on the same connection is still open.
+    let existing: std::collections::HashSet<String> = {
+        let mut statement = connection.prepare("PRAGMA table_info(tracks)")?;
+        let names = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<_>>()?;
+        names
+    };
     for (name, definition) in LATE_COLUMNS {
         if existing.contains(*name) {
             continue;
@@ -284,6 +318,7 @@ pub fn record(entry: &LibraryTrack) -> Result<i64> {
              codec = excluded.codec,
              bitrate = excluded.bitrate,
              size_bytes = excluded.size_bytes,
+             yandex_state = 0,
              label = excluded.label,
              composer = excluded.composer,
              comment = excluded.comment,
@@ -411,14 +446,15 @@ pub fn update_metadata(id: i64, patch: &TagPatch) -> Result<Option<LibraryTrack>
     if let Some(value) = &patch.genre {
         entry.genre = value.clone();
     }
+    // `Some(None)` is an explicit clear, `None` leaves the column alone.
     if let Some(value) = patch.year {
-        entry.year = Some(value);
+        entry.year = value;
     }
     if let Some(value) = patch.track_number {
-        entry.track_number = Some(value);
+        entry.track_number = value;
     }
     if let Some(value) = patch.disc_number {
-        entry.disc_number = Some(value);
+        entry.disc_number = value;
     }
     if let Some(value) = &patch.isrc {
         entry.isrc = value.clone();

@@ -187,9 +187,10 @@ export type TagPatch = {
   albumArtist?: string;
   album?: string;
   genre?: string;
-  year?: number;
-  trackNumber?: number;
-  discNumber?: number;
+  /// `null` clears the tag, `undefined` leaves it as it is.
+  year?: number | null;
+  trackNumber?: number | null;
+  discNumber?: number | null;
   isrc?: string;
   label?: string;
   composer?: string;

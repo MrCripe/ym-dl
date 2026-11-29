@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   api,
@@ -309,6 +309,8 @@ function CoverButton({ track }: { track: LibraryTrack }) {
         multiple: false,
         filters: [{ name: t("lib.coverImage"), extensions: ["jpg", "jpeg", "png", "webp"] }],
       });
+      // The dialog returns a string, an array or null depending on the build;
+      // only a plain path is something to open.
       if (typeof picked !== "string") return;
       await api.librarySetCover(track.id, picked);
       const fresh = await api.libraryCover(track.id);
@@ -335,7 +337,18 @@ function CoverButton({ track }: { track: LibraryTrack }) {
         // A 400px cover in a 44px slot: decoding off the main thread and skipping
         // off-screen rows is what keeps a long list from stuttering while it
         // scrolls.
-        <img src={cover} alt="" decoding="async" loading="lazy" />
+        <img
+          src={cover}
+          alt=""
+          decoding="async"
+          loading="lazy"
+          // A data URL can still fail to decode (a truncated picture, a file
+          // rewritten under us). Falling back to the icon beats an empty box.
+          onError={() => {
+            coverCache.delete(track.id);
+            setCover(null);
+          }}
+        />
       ) : (
         <Icon name="album" size={18} />
       )}
@@ -346,7 +359,7 @@ function CoverButton({ track }: { track: LibraryTrack }) {
   );
 }
 
-function LibraryRow({
+const LibraryRow = memo(function LibraryRow({
   track,
   busy,
   onPlay,
@@ -417,7 +430,7 @@ function LibraryRow({
       </div>
     </div>
   );
-}
+});
 
 /** Edits tags in the file and in the index, then closes. */
 function TagEditor({
@@ -434,6 +447,7 @@ function TagEditor({
   const [saving, setSaving] = useState(false);
   const [lyricsBusy, setLyricsBusy] = useState(false);
   const [enriching, setEnriching] = useState(false);
+
   const [draft, setDraft] = useState({
     title: track.title,
     artist: track.artist,
@@ -450,6 +464,9 @@ function TagEditor({
     lyrics: track.lyrics,
     explicit: track.explicit === true,
   });
+  // The draft as of the latest keystroke, for handlers that wait on the network.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const save = async () => {
     setSaving(true);
@@ -466,13 +483,15 @@ function TagEditor({
       lyrics: draft.lyrics,
       explicit: draft.explicit,
     };
-    // Empty numbers must not become 0: that would write a wrong track number.
-    const year = Number.parseInt(draft.year, 10);
-    if (Number.isFinite(year)) patch.year = year;
-    const number = Number.parseInt(draft.trackNumber, 10);
-    if (Number.isFinite(number)) patch.trackNumber = number;
-    const disc = Number.parseInt(draft.discNumber, 10);
-    if (Number.isFinite(disc)) patch.discNumber = disc;
+    // A cleared number has to clear the tag: sending nothing means "keep what
+    // is in the file", and the user just asked for the opposite.
+    const number = (text: string) => {
+      const value = Number.parseInt(text, 10);
+      return Number.isFinite(value) ? value : null;
+    };
+    patch.year = number(draft.year);
+    patch.trackNumber = number(draft.trackNumber);
+    patch.discNumber = number(draft.discNumber);
     try {
       await api.libraryUpdate(track.id, patch);
       toast(t("lib.saved"), "success");
@@ -490,34 +509,38 @@ function TagEditor({
     try {
       const found = await api.suggestTags(draft.artist, draft.title);
       // Only what is empty: a value the user typed is never replaced behind
-      // their back, that is what the diff view is for.
-      const pick = <T,>(current: string, next: T | null) =>
-        current.trim() ? current : next === null ? current : String(next);
+      // their back. The merge runs on the draft as it is NOW, not on the one
+      // captured when the button was pressed: the lookup takes seconds, and
+      // anything typed meanwhile would otherwise be silently undone.
+      const current = draftRef.current;
+      const pick = (was: string, next: string | null) => (was.trim() ? was : next ?? was);
+      const pickNumber = (was: string, next: number | null) =>
+        was.trim() !== "" || next === null ? was : String(next);
       const next = {
-        ...draft,
-        artist: pick(draft.artist, found.artist),
-        album: pick(draft.album, found.album),
-        albumArtist: pick(draft.albumArtist, found.albumArtist),
-        genre: pick(draft.genre, found.genre),
-        label: pick(draft.label, found.label),
-        composer: pick(draft.composer, found.composer),
-        isrc: pick(draft.isrc, found.isrc),
-        year: draft.year || (found.year === null ? "" : String(found.year)),
-        trackNumber: draft.trackNumber || (found.trackNumber === null ? "" : String(found.trackNumber)),
-        discNumber: draft.discNumber || (found.discNumber === null ? "" : String(found.discNumber)),
-        explicit: draft.explicit || found.explicit === true,
+        ...current,
+        artist: pick(current.artist, found.artist),
+        album: pick(current.album, found.album),
+        albumArtist: pick(current.albumArtist, found.albumArtist),
+        genre: pick(current.genre, found.genre),
+        label: pick(current.label, found.label),
+        composer: pick(current.composer, found.composer),
+        isrc: pick(current.isrc, found.isrc),
+        year: pickNumber(current.year, found.year),
+        trackNumber: pickNumber(current.trackNumber, found.trackNumber),
+        discNumber: pickNumber(current.discNumber, found.discNumber),
+        explicit: current.explicit || found.explicit === true,
       };
       const changed = Object.keys(next).filter(
-        (key) => next[key as keyof typeof next] !== draft[key as keyof typeof draft],
-      );
-      if (changed.length === 0) {
+        (key) => next[key as keyof typeof next] !== current[key as keyof typeof current],
+      ).length;
+      if (changed === 0) {
         toast(t("lib.enrichNothing"), "info");
         return;
       }
       setDraft(next);
       toast(
         t("lib.enrichDone", {
-          count: changed.length,
+          count: changed,
           sources: found.sources.join(", ") || "—",
         }),
         "success",
@@ -544,7 +567,7 @@ function TagEditor({
         return;
       }
       // Shown, not saved: the user reads it and can fix a line before saving.
-      setDraft({ ...draft, lyrics: found });
+      setDraft((current) => ({ ...current, lyrics: found }));
       toast(t("lib.lyricsFound"), "success");
     } catch (error) {
       toast(String((error as Error).message), "error");
@@ -562,7 +585,7 @@ function TagEditor({
       });
       if (typeof picked !== "string") return;
       const text = await api.readLrcFile(picked);
-      setDraft({ ...draft, lyrics: text });
+      setDraft((current) => ({ ...current, lyrics: text }));
       toast(t("lib.lyricsImported"), "success");
     } catch (error) {
       toast(String((error as Error).message), "error");
@@ -570,7 +593,15 @@ function TagEditor({
   };
 
   return (
-    <div className="modal-scrim" role="dialog" aria-modal="true" aria-label={t("lib.edit")}>
+    <div
+      className="modal-scrim"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("lib.edit")}
+      // Escape closes: a dialog that only closes by aiming at a small cross is
+      // the reason people keep two windows open.
+      onKeyDown={(event) => event.key === "Escape" && onClose()}
+    >
       <div className="modal-card">
         <div className="modal-head">
           <span className="md-title">{t("lib.edit")}</span>
@@ -765,7 +796,13 @@ function TrackMatcher({
   };
 
   return (
-    <div className="modal-scrim" role="dialog" aria-modal="true" aria-label={t("lib.matchTitle")}>
+    <div
+      className="modal-scrim"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("lib.matchTitle")}
+      onKeyDown={(event) => event.key === "Escape" && onClose()}
+    >
       <div className="modal-card">
         <div className="modal-head">
           <span className="md-title">{t("lib.matchTitle")}</span>

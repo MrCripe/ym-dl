@@ -697,11 +697,6 @@ export const useApp = create<State>((set, get) => ({
 }));
 
 /**
- * Every Yandex Music link in a pasted block, in order, without duplicates.
- *
- * The clipboard usually brings a wall of text with the link buried in it, and
- * people paste several at once, so splitting on whitespace is not enough:
- * anything between `music.yandex.` and the next whitespace is a candidate.
 /**
  * Whether the selection covers the whole source.
  *
@@ -714,9 +709,15 @@ export function isFullSource(
   source: { kind: string; tracks: { id: string; available: boolean }[] },
   trackIds: string[],
 ): boolean {
-  if (source.kind !== "album" && source.kind !== "artist" && source.kind !== "playlist") return false;
-  const available = source.tracks.filter((track) => track.available).length;
-  return available > 0 && trackIds.length === available;
+  // "Мне нравится" is a list the user curates: downloaded whole, it is a playlist
+  // like any other. A single track never is.
+  if (!["album", "artist", "playlist", "likes"].includes(source.kind)) return false;
+  // Unique ids: a playlist may list the same track twice, and counting rows
+  // would then report a complete download as partial forever.
+  const available = new Set(
+    source.tracks.filter((track) => track.available).map((track) => track.id),
+  ).size;
+  return available > 0 && new Set(trackIds).size === available;
 }
 
 /**

@@ -104,12 +104,15 @@ async fn musicbrainz_turn() {
             Err(poisoned) => poisoned.into_inner(),
         };
         let now = Instant::now();
-        let wait = match *last {
-            Some(previous) => MUSICBRAINZ_INTERVAL.saturating_sub(now.saturating_duration_since(previous)),
-            None => Duration::ZERO,
+        // The slot is the later of "now" and the previous slot plus the gap.
+        // Subtracting from a slot already in the future returned zero, so three
+        // callers fired together and the server answered 503.
+        let slot = match *last {
+            Some(previous) => previous.max(now),
+            None => now,
         };
-        *last = Some(now + wait);
-        wait
+        *last = Some(slot + MUSICBRAINZ_INTERVAL);
+        slot.saturating_duration_since(now)
     };
     if !wait.is_zero() {
         tokio::time::sleep(wait).await;
@@ -200,8 +203,7 @@ struct MbLabel {
 struct MbMedia {
     #[serde(default)]
     position: Option<u32>,
-    #[serde(default, rename = "track-count")]
-    track_count: Option<u32>,
+
     #[serde(default, rename = "track")]
     track: Vec<MbTrack>,
 }
@@ -282,8 +284,11 @@ async fn musicbrainz(http: &reqwest::Client, artist: &str, title: &str) -> Resul
                 .track
                 .first()
                 .and_then(|track| track.number.parse::<u32>().ok());
-            // A release with one medium is disc 1 of 1: writing "1" is noise.
-            if media.track_count.unwrap_or(0) <= 1 && suggestion.disc_number == Some(1) {
+            // `track-count` counts tracks on the medium, not media: a one-disc
+            // release still reports 16 there. Only the list of media tells a
+            // single-disc album from a box set, and "disc 1" on every file is
+            // exactly the noise this avoids.
+            if release.media.len() <= 1 && suggestion.disc_number == Some(1) {
                 suggestion.disc_number = None;
             }
         }
@@ -422,17 +427,16 @@ pub async fn suggest(http: &reqwest::Client, artist: &str, title: &str) -> TagSu
         return TagSuggestion::default();
     }
     let mut suggestion = TagSuggestion::default();
-    for result in [
-        musicbrainz(http, artist, title).await,
-        deezer(http, artist, title).await,
-        itunes(http, artist, title).await,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        suggestion.fill_from(result);
+    // MusicBrainz first (it carries the credits), then the two that do not
+    // depend on it in parallel: three round trips in sequence made the button
+    // feel stuck on a slow network.
+    if let Ok(found) = musicbrainz(http, artist, title).await {
+        suggestion.fill_from(found);
     }
-    suggestion.sources.dedup();
+    let (dz, it) = tokio::join!(deezer(http, artist, title), itunes(http, artist, title));
+    for found in [dz.ok(), it.ok()].into_iter().flatten() {
+        suggestion.fill_from(found);
+    }
     // Nothing found anywhere: the caller then shows "ничего не нашлось" instead
     // of a list of services that all answered with empty answers.
     if suggestion.filled() == 0 {

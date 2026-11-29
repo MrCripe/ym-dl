@@ -16,16 +16,38 @@ pub struct AppState {
     client: Mutex<Option<Client>>,
     job: Mutex<Option<JobControl>>,
     running: AtomicBool,
+    /// Plain HTTP for the catalogues that need no account: lrclib, MusicBrainz,
+    /// Deezer and iTunes. The Yandex client refuses to exist without a token,
+    /// and the tag editor has to work before anyone signs in.
+    external: reqwest::Client,
 }
 
 impl AppState {
     pub fn new(settings: Settings) -> Self {
+        let external = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            // These services ask clients to identify themselves; an unnamed one
+            // is throttled or refused outright.
+            .user_agent(concat!(
+                "ym-dl/",
+                env!("CARGO_PKG_VERSION"),
+                " (https://github.com/MrCripe/ym-dl)"
+            ))
+            .build()
+            .expect("http client");
         Self {
             settings: Mutex::new(settings),
             client: Mutex::new(None),
             job: Mutex::new(None),
             running: AtomicBool::new(false),
+            external,
         }
+    }
+
+    /// The client for services that need no account.
+    pub fn external(&self) -> &reqwest::Client {
+        &self.external
     }
 
     pub fn settings(&self) -> Settings {
@@ -598,9 +620,11 @@ fn update_tags_of(
         artist: vec![pick(&patch.artist, &current.artist)],
         album_artist: vec![pick(&patch.album_artist, &current.album_artist)],
         album: pick(&patch.album, &current.album),
-        year: patch.year.or(current.year),
-        track_number: patch.track_number.or(current.track_number),
-        disc_number: patch.disc_number.or(current.disc_number),
+        // `Some` is what the editor sent, including `Some(None)` for a cleared
+        // field; `None` means the key was absent and the file's value stays.
+        year: patch.year.clone().unwrap_or(current.year),
+        track_number: patch.track_number.unwrap_or(current.track_number),
+        disc_number: patch.disc_number.unwrap_or(current.disc_number),
         genre: Some(pick(&patch.genre, &current.genre)),
         isrc: Some(pick(&patch.isrc, &current.isrc)).filter(|code| !code.is_empty()),
         label: Some(pick(&patch.label, &current.label)).filter(|text| !text.is_empty()),
@@ -675,8 +699,7 @@ pub async fn suggest_tags(
     if title.trim().is_empty() {
         return Err("без названия искать нечего".into());
     }
-    let client = state.client().map_err(|error| format!("{error:#}"))?;
-    Ok(crate::metadata::suggest(client.http(), &artist, &title).await)
+    Ok(crate::metadata::suggest(state.external(), &artist, &title).await)
 }
 
 /// Lyrics from lrclib for the tags currently in the editor.
@@ -691,10 +714,9 @@ pub async fn lookup_lyrics(
     album: String,
     duration_ms: u64,
 ) -> Result<Option<String>, String> {
-    let client = state.client().map_err(|error| format!("{error:#}"))?;
     // Synced first: a text without timings is what the user already has.
     let found = crate::lyrics::from_metadata(
-        client.http(),
+        state.external(),
         &artist,
         &title,
         &album,
@@ -705,7 +727,7 @@ pub async fn lookup_lyrics(
     let found = match found {
         Some(text) => Some(text),
         None => {
-            crate::lyrics::from_metadata(client.http(), &artist, &title, &album, duration_ms, false)
+            crate::lyrics::from_metadata(state.external(), &artist, &title, &album, duration_ms, false)
                 .await
         }
     };
@@ -715,7 +737,13 @@ pub async fn lookup_lyrics(
 /// Reads a `.lrc` file chosen by the user and hands back its text.
 #[tauri::command]
 pub async fn read_lrc_file(path: String) -> Result<String, String> {
-    let meta = std::fs::metadata(&path).map_err(|error| format!("не удалось открыть файл: {error}"))?;
+    tauri::async_runtime::spawn_blocking(move || read_lrc(&path))
+        .await
+        .map_err(|error| format!("{error}"))?
+}
+
+fn read_lrc(path: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|error| format!("не удалось открыть файл: {error}"))?;
     if !meta.is_file() {
         return Err("это не файл".into());
     }
@@ -724,7 +752,11 @@ pub async fn read_lrc_file(path: String) -> Result<String, String> {
     if meta.len() > 2 * 1024 * 1024 {
         return Err("файл больше 2 МБ — это не текст песни".into());
     }
-    std::fs::read_to_string(&path).map_err(|error| format!("не удалось прочитать файл: {error}"))
+    let bytes = std::fs::read(path).map_err(|error| format!("не удалось прочитать файл: {error}"))?;
+    // `.lrc` in the wild is often Windows-1251 or UTF-16, not UTF-8. Losing a
+    // character is better than refusing a file the user can read in Notepad.
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
 /// Closest catalogue matches for a file that has no track id.
@@ -754,7 +786,7 @@ pub async fn library_candidates(
 
 /// Links a library file to a catalogue track, so the quality pass can use it.
 #[tauri::command]
-pub async fn library_link(id: i64, track_id: String) -> Result<(), String> {
+pub fn library_link(id: i64, track_id: String) -> Result<(), String> {
     let track_id = track_id.trim().to_string();
     if track_id.is_empty() {
         return Err("пустой идентификатор трека".into());
@@ -764,7 +796,7 @@ pub async fn library_link(id: i64, track_id: String) -> Result<(), String> {
 
 /// Records that the catalogue has nothing for this file; it is skipped from now on.
 #[tauri::command]
-pub async fn library_mark_missing(id: i64) -> Result<(), String> {
+pub fn library_mark_missing(id: i64) -> Result<(), String> {
     crate::library::mark_missing(id).map_err(|error| format!("{error:#}"))
 }
 

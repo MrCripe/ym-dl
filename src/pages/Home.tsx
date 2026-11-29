@@ -144,6 +144,9 @@ export default function Home() {
   // Narrows the list that was just resolved: a hundred-track playlist is
   // impossible to work with until a word filters it down.
   const [listFilter, setListFilter] = useState("");
+  // A filter belongs to the list it was typed over: a new source starts clean,
+  // otherwise the screen opens on "показано 0 из 12".
+  useEffect(() => setListFilter(""), [source]);
 
   // Search as the user types, with a pause: the catalogue endpoint is cheap but
   // not free, and a request per keystroke is how a search box gets rate limited.
@@ -198,6 +201,13 @@ export default function Home() {
       setHits(null);
       setUrl(links[0]);
       await resolve(links[0]);
+      return;
+    }
+    // A bare number is a track id: the resolver has always accepted one, and
+    // sending it to the search box instead found nothing.
+    if (/^\d+$/.test(text)) {
+      setHits(null);
+      await resolve(text);
       return;
     }
     // The debounce already answered this exact query: asking again would send a
@@ -350,6 +360,10 @@ export default function Home() {
                   // are a batch, and filling the field with all of them would
                   // only leave the user to split them by hand.
                   if (links.length > 1) {
+                    // Cleared so a second Enter does not queue the same batch
+                    // twice; the queue below already shows what was added.
+                    setUrl("");
+                    setHits(null);
                     void addLinks(text);
                   } else if (links.length === 1) {
                     setUrl(links[0]);
@@ -503,11 +517,13 @@ export default function Home() {
             </div>
 
             <div className="selection-list">
-              {visibleTracks.map((track, index) => {
+              {visibleTracks.map((track) => {
                 const checked = selected.has(track.id);
                 return (
                   <div
-                    key={`${track.id}-${index}`}
+                    // Keyed by id alone: an index changes on every keystroke in the
+                    // filter and replays the entrance animation for the whole list.
+                    key={track.id}
                     className={`track-row ${track.available ? "" : "disabled"}`}
                     style={{ ["--i" as string]: Math.min(positionOf.get(track.id) ?? 0, 24) }}
                     onClick={() => track.available && toggleTrack(track.id)}
