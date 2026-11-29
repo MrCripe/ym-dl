@@ -432,6 +432,7 @@ function TagEditor({
   const t = useT();
   const toast = useApp((state) => state.toast);
   const [saving, setSaving] = useState(false);
+  const [lyricsBusy, setLyricsBusy] = useState(false);
   const [draft, setDraft] = useState({
     title: track.title,
     artist: track.artist,
@@ -479,6 +480,46 @@ function TagEditor({
       toast(String((error as Error).message), "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  /** Asks lrclib for the best text matching the tags in the editor. */
+  const findLyrics = async () => {
+    setLyricsBusy(true);
+    try {
+      const found = await api.lookupLyrics(
+        draft.artist,
+        draft.title,
+        draft.album,
+        track.durationMs,
+      );
+      if (!found) {
+        toast(t("lib.lyricsNothing"), "info");
+        return;
+      }
+      // Shown, not saved: the user reads it and can fix a line before saving.
+      setDraft({ ...draft, lyrics: found });
+      toast(t("lib.lyricsFound"), "success");
+    } catch (error) {
+      toast(String((error as Error).message), "error");
+    } finally {
+      setLyricsBusy(false);
+    }
+  };
+
+  /** Loads a .lrc file into the editor, timings included. */
+  const importLrc = async () => {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        filters: [{ name: t("lib.lyricsFile"), extensions: ["lrc", "txt"] }],
+      });
+      if (typeof picked !== "string") return;
+      const text = await api.readLrcFile(picked);
+      setDraft({ ...draft, lyrics: text });
+      toast(t("lib.lyricsImported"), "success");
+    } catch (error) {
+      toast(String((error as Error).message), "error");
     }
   };
 
@@ -555,6 +596,25 @@ function TagEditor({
             value={draft.comment}
             onChange={(value) => setDraft({ ...draft, comment: value })}
           />
+          <div className="row">
+            <Button
+              variant="tonal"
+              size="compact"
+              icon="cloud_download"
+              disabled={lyricsBusy}
+              onClick={() => void findLyrics()}
+            >
+              {lyricsBusy ? t("lib.lyricsSearching") : t("lib.lyricsFind")}
+            </Button>
+            <Button
+              variant="text"
+              size="compact"
+              icon="upload_file"
+              onClick={() => void importLrc()}
+            >
+              {t("lib.lyricsImport")}
+            </Button>
+          </div>
           <label className="lib-lyrics-field">
             <span className="md-body-sm">{t("lib.fieldLyrics")}</span>
             <textarea

@@ -662,6 +662,54 @@ pub async fn library_scan(state: State<'_, AppState>) -> Result<crate::library::
     .map_err(|error| format!("{error}"))?
 }
 
+/// Lyrics from lrclib for the tags currently in the editor.
+///
+/// The editor holds the text the user is about to save, which may already differ
+/// from the file, so the search runs on the passed values rather than on disk.
+#[tauri::command]
+pub async fn lookup_lyrics(
+    state: State<'_, AppState>,
+    artist: String,
+    title: String,
+    album: String,
+    duration_ms: u64,
+) -> Result<Option<String>, String> {
+    let client = state.client().map_err(|error| format!("{error:#}"))?;
+    // Synced first: a text without timings is what the user already has.
+    let found = crate::lyrics::from_metadata(
+        client.http(),
+        &artist,
+        &title,
+        &album,
+        duration_ms,
+        true,
+    )
+    .await;
+    let found = match found {
+        Some(text) => Some(text),
+        None => {
+            crate::lyrics::from_metadata(client.http(), &artist, &title, &album, duration_ms, false)
+                .await
+        }
+    };
+    Ok(found.map(|lyrics| lyrics.text))
+}
+
+/// Reads a `.lrc` file chosen by the user and hands back its text.
+#[tauri::command]
+pub async fn read_lrc_file(path: String) -> Result<String, String> {
+    let meta = std::fs::metadata(&path).map_err(|error| format!("не удалось открыть файл: {error}"))?;
+    if !meta.is_file() {
+        return Err("это не файл".into());
+    }
+    // A lyrics file is kilobytes; anything huge is a wrong pick, and reading it
+    // into memory first would be the mistake.
+    if meta.len() > 2 * 1024 * 1024 {
+        return Err("файл больше 2 МБ — это не текст песни".into());
+    }
+    std::fs::read_to_string(&path).map_err(|error| format!("не удалось прочитать файл: {error}"))
+}
+
 /// Closest catalogue matches for a file that has no track id.
 ///
 /// The query is built from the tags the file already carries: for a file added

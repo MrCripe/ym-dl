@@ -849,8 +849,10 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  min-width: 320px;
-  max-width: 620px;
+  /* Sized by its text: a fixed minimum left a short message floating in a wide
+     empty pill, which read as a layout bug. */
+  width: fit-content;
+  max-width: min(620px, calc(100vw - 48px));
   padding: 14px 16px;
   border-radius: var(--radius-sm);
   background: var(--inverse-surface);

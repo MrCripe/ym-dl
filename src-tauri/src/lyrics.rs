@@ -379,6 +379,47 @@ pub async fn fetch(
     })
 }
 
+/// Lyrics for a file that is not a catalogue track.
+///
+/// The tag editor has a title, an artist, an album and a duration — not a
+/// `Track` — so the lrclib path is entered through a synthetic one. Only the
+/// fields lrclib matches on are filled; everything else stays empty.
+pub async fn from_metadata(
+    http: &reqwest::Client,
+    artist: &str,
+    title: &str,
+    album: &str,
+    duration_ms: u64,
+    want_synced: bool,
+) -> Option<LyricsText> {
+    if title.trim().is_empty() {
+        return None;
+    }
+    let track = Track {
+        title: title.trim().to_string(),
+        artists: artist
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| crate::model::Artist {
+                name: name.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        albums: if album.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![crate::model::AlbumRef {
+                title: album.trim().to_string(),
+                ..Default::default()
+            }]
+        },
+        duration_ms: (duration_ms > 0).then_some(duration_ms),
+        ..Default::default()
+    };
+    lrclib(http, &track, want_synced).await
+}
+
 /// Yandex only — no network call to lrclib.
 ///
 /// Used while tracks are downloading: the open database is asked once at the end

@@ -301,6 +301,11 @@ export const api = {
   libraryLink: (id: number, trackId: string) => call<void>("library_link", { id, trackId }),
   /// Marks a file as absent from the catalogue; it is skipped from now on.
   libraryMarkMissing: (id: number) => call<void>("library_mark_missing", { id }),
+  /// Lyrics from lrclib for the values currently in the editor.
+  lookupLyrics: (artist: string, title: string, album: string, durationMs: number) =>
+    call<string | null>("lookup_lyrics", { artist, title, album, durationMs }),
+  /// Text of a `.lrc` file the user picked.
+  readLrcFile: (path: string) => call<string>("read_lrc_file", { path }),
 };
 
 export type JobEvents = {
