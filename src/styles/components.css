@@ -830,10 +830,9 @@
 
 .toast-host {
   position: fixed;
-  /* Spans the window and centres its children: with a content-sized host the
-     centring depended on the transform, which a scrolling ancestor could turn
-     into an offset. */
-  left: 0;
+  /* Centred over the content, not the window: the rail takes the left edge, and a
+     toast centred on the window sits visibly left of everything else. */
+  left: var(--rail-width);
   right: 0;
   bottom: 24px;
   display: flex;
@@ -842,7 +841,9 @@
      hanging off to one side. */
   align-items: center;
   gap: 8px;
-  z-index: 80;
+  /* Above a dialog: the editor's buttons report through a toast, and one that
+     renders under the scrim reads as a button that did nothing. */
+  z-index: 120;
   pointer-events: none;
 }
 

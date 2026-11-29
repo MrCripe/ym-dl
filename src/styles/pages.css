@@ -1184,6 +1184,9 @@
   gap: 14px;
   padding: 8px 20px;
   overflow-y: auto;
+  /* A flex child refuses to shrink below its content without this, so the card
+     grew past the window instead of scrolling inside it. */
+  min-height: 0;
 }
 
 .modal-grid {
