@@ -754,14 +754,25 @@ fn cover_of(id: i64) -> Result<Option<String>, String> {
     }
     // No picture in the tag block: a `cover.jpg` beside the file is what many
     // downloads leave, and it is the same picture the players use.
+    // Bounded like a user-picked cover: the row asks for this on every scroll,
+    // and a 40 MB file named cover.jpg would become a 55 MB data URL.
     for name in [crate::sidecar::COVER_NAME, "folder.jpg", "Folder.jpg"] {
         let sidecar = path.with_file_name(name);
-        if sidecar.is_file() {
-            if let Ok(bytes) = std::fs::read(&sidecar) {
-                if !bytes.is_empty() {
-                    return Ok(Some(crate::image::data_url(&bytes)));
-                }
-            }
+        let Ok(meta) = std::fs::metadata(&sidecar) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > 12 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&sidecar) else {
+            continue;
+        };
+        let is_picture = bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+            || bytes.starts_with(&[0xFF, 0xD8])
+            || bytes.starts_with(b"GIF8")
+            || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"));
+        if is_picture && !bytes.is_empty() {
+            return Ok(Some(crate::image::data_url(&bytes)));
         }
     }
     Ok(None)

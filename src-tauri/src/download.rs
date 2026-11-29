@@ -397,16 +397,10 @@ impl Shared {
             }
         }
 
-        // Tags go into the file that is actually kept: tagging the m4a before the
-        // FLAC extraction meant the fields had to survive a container change, and
-        // the m4a muxer refuses a FLAC stream outright.
-        if let Err(error) = self.tag(index, track, &final_path, &item.id).await {
-            self.log("warn", format!("Теги не записались для «{}»: {error:#}", item.title));
-        }
         // MP3 320 is a format choice, not an extra copy: the file is replaced
-        // by the MP3 so the library holds one file per track. The codec that
-        // goes into the registry follows the file that survived, not the
-        // stream that was downloaded.
+        // by the MP3 so the library holds one file per track. The conversion
+        // runs before tagging, because the encoder writes a bare stream and a
+        // tag written first would be thrown away with the original file.
         let mut final_codec = codec;
         if self.settings.quality == 2 {
             if let Some(converted) = self.to_mp3(&final_path).await {
@@ -415,12 +409,23 @@ impl Shared {
             }
         }
 
+        // Tags go into the file that is actually kept: tagging the m4a before the
+        // FLAC extraction meant the fields had to survive a container change, and
+        // the m4a muxer refuses a FLAC stream outright.
+        if let Err(error) = self.tag(index, track, &final_path, &item.id).await {
+            self.log("warn", format!("Теги не записались для «{}»: {error:#}", item.title));
+        }
+
+        // An encoded MP3 is 320 kbit/s whatever the source stream was: recording
+        // the lossless number would make the quality pass think this file is
+        // better than any replacement and never upgrade it again.
+        let final_bitrate = if final_codec == "MP3" { 320 } else { info.bitrate };
         // The registry is what the library screen reads and what stops the same
         // track from being downloaded again after a template change.
-        self.remember(track, &final_path, final_codec, info.bitrate);
+        self.remember(track, &final_path, final_codec, final_bitrate);
 
-        let label = if info.bitrate > 0 && final_codec != "MP3" {
-            format!("{final_codec} {} kbps", info.bitrate)
+        let label = if final_bitrate > 0 {
+            format!("{final_codec} {final_bitrate} kbps")
         } else {
             final_codec.to_string()
         };
@@ -556,8 +561,15 @@ impl Shared {
                 self.log("info", format!("MP3 320: {} ({bytes} байт)", target.display()));
                 // One file per track: the lossless source goes once the encode
                 // is on disk, otherwise the library shows the same track twice.
+                // A file held by a player survives; saying so beats a library
+                // row that disagrees with the folder.
                 if !same_path(path, &target) {
-                    let _ = std::fs::remove_file(path);
+                    if let Err(error) = std::fs::remove_file(path) {
+                        self.log(
+                            "warn",
+                            format!("оригинал не удалён: {}: {error}", path.display()),
+                        );
+                    }
                 }
                 Some(target)
             }
@@ -629,7 +641,7 @@ pub struct UpgradeOutcome {
 fn is_lossless(codec: &str) -> bool {
     matches!(
         codec.trim().to_ascii_lowercase().as_str(),
-        "flac" | "flac-mp4" | "flac-m4a"
+        "flac" | "flac-mp4"
     )
 }
 
@@ -682,9 +694,18 @@ pub async fn upgrade_track(
         anyhow::bail!("файл не найден: {}", old_path.display());
     }
 
-    // A FLAC on disk is already the best the service can offer, whatever the
-    // account says. Asking the network to confirm that costs one request per
-    // track on the whole-library pass, which is hundreds of them.
+    // The stream the account is asked for follows the same scale a download
+    // uses. Asking for "lossless" while the user picked AAC 64 filled the
+    // library with FLAC they did not ask for.
+    let wanted = match settings.quality {
+        0 => "lq",
+        1 => "nq",
+        _ => "lossless",
+    };
+
+    // A lossless file is already better than any target on the scale, including
+    // the MP3 one: nothing to fetch, and asking the network to confirm that
+    // costs one request per track on the whole-library pass.
     if is_lossless(&entry.codec) {
         return Ok(UpgradeOutcome {
             status: "best".into(),
@@ -693,7 +714,7 @@ pub async fn upgrade_track(
         });
     }
 
-    let info = client.download_info(&entry.track_id, "lossless").await?;
+    let info = client.download_info(&entry.track_id, wanted).await?;
     if !is_better(&entry.codec, entry.bitrate, &info.codec, info.bitrate) {
         return Ok(UpgradeOutcome {
             status: "best".into(),
@@ -804,10 +825,30 @@ pub async fn upgrade_track(
             crate::transcode::encode_mp3(&source, &target_for_job)
         })
         .await;
-        if let Ok(Ok(_)) = encoded {
-            let _ = std::fs::remove_file(&final_path);
-            final_path = target;
-            final_codec = "MP3".to_string();
+        match encoded {
+            Ok(Ok(_)) => {
+                if let Err(error) = std::fs::remove_file(&final_path) {
+                    crate::startup_log::write(&format!(
+                        "[warn] оригинал не удалён: {}: {error}",
+                        final_path.display()
+                    ));
+                }
+                final_path = target;
+                final_codec = "MP3".to_string();
+                // The encoder writes audio only: the tags written to the staged
+                // file above are gone with it, so they go onto the MP3.
+                if let Err(error) = audio::write_tags(&final_path, &payload) {
+                    crate::startup_log::write(&format!(
+                        "[warn] теги не записались в MP3: {error:#}"
+                    ));
+                }
+            }
+            Ok(Err(error)) => crate::startup_log::write(&format!(
+                "[warn] MP3 не получился, оставлен исходный файл: {error:#}"
+            )),
+            Err(error) => crate::startup_log::write(&format!(
+                "[warn] MP3 не получился: {error}"
+            )),
         }
     }
 
@@ -848,12 +889,15 @@ pub async fn upgrade_track(
     }
     crate::library::record(&record)?;
 
+    // What is on disk now, not what was downloaded: the toast and the library
+    // row must agree, and after an MP3 conversion the source codec is gone.
+    let final_bitrate = if final_codec == "MP3" { 320 } else { info.bitrate };
     Ok(UpgradeOutcome {
         status: "upgraded".into(),
-        detail: if info.bitrate > 0 {
-            format!("{codec} {} kbps", info.bitrate)
+        detail: if final_bitrate > 0 {
+            format!("{final_codec} {final_bitrate} kbps")
         } else {
-            codec.to_string()
+            final_codec.clone()
         },
         path: Some(final_path.display().to_string()),
     })

@@ -59,9 +59,19 @@ pub struct Settings {
     pub write_m3u: bool,
     /// Write an `.m3u8` only for a complete album or a whole discography: a
     /// partial selection is a list of files, not a playlist.
+    ///
+    /// Field-level `default`, not the container one: a config written before
+    /// this field existed must fall back to `false` (the old behaviour, always
+    /// write), and the container default would hand it `Settings::default()`.
+    #[serde(default)]
     pub m3u_full_only: bool,
     /// Which numbering `quality` uses. 1 is the 1.4.3 scale (0 AAC 64,
     /// 1 AAC 192, 2 MP3 320, 3 FLAC); 0 is the older one and is migrated on load.
+    ///
+    /// The container `default` would fill this with `1` for an old file that
+    /// has no such key, and the migration would then think the config is
+    /// already new — the one case that silently turns a FLAC library into MP3.
+    #[serde(default)]
     pub quality_scale: u8,
     /// The pre-1.4.3 "keep an MP3 copy" switch. Read once to move the choice
     /// into `quality`, then never written again.
@@ -610,6 +620,31 @@ mod tests {
     /// the MP3 copy had its own switch. Reading it as the new scale would turn
     /// every existing library into MP3, which is the one outcome nobody asked
     /// for.
+    /// The migration has to work on what is actually in the file, not on a
+    /// struct built by hand: a container-level `default` used to fill the missing
+    /// `qualityScale` with `1`, the migration bailed out on its first line, and
+    /// every existing library quietly became MP3.
+    #[test]
+    fn a_legacy_config_file_is_migrated() {
+        let text = r#"{"quality":2,"lyricsFormat":"none"}"#;
+        let mut settings: Settings = serde_json::from_str(text).expect("legacy config parses");
+        assert_eq!(settings.quality_scale, 0, "an absent scale means the old one");
+        settings.adopt_legacy_quality();
+        assert_eq!(settings.quality, 3, "old 2 meant lossless, which is FLAC now");
+        assert_eq!(settings.quality_scale, 1);
+
+        let with_copy = r#"{"quality":1,"mp3Copy":true}"#;
+        let mut settings: Settings = serde_json::from_str(with_copy).expect("legacy config parses");
+        settings.adopt_legacy_quality();
+        assert_eq!(settings.quality, 2, "the MP3 copy switch becomes MP3 320");
+
+        // A config written by this version keeps its own value.
+        let current = r#"{"quality":1,"qualityScale":1}"#;
+        let mut settings: Settings = serde_json::from_str(current).expect("config parses");
+        settings.adopt_legacy_quality();
+        assert_eq!(settings.quality, 1);
+    }
+
     #[test]
     fn legacy_quality_moves_to_the_new_scale() {
         let mut old = Settings {

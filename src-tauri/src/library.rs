@@ -129,6 +129,9 @@ pub fn connect() -> Result<Connection> {
     let connection = Connection::open(&path)
         .with_context(|| format!("не удалось открыть {}", path.display()))?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    // `synchronous` is per connection and is not stored in the file, so it has
+    // to be set on every open; only `journal_mode` persists.
+    connection.execute_batch("PRAGMA synchronous = NORMAL;")?;
     // `journal_mode` writes to the database, so every connection used to take a
     // write lock just to open. The library screen asks for one cover per row,
     // and those concurrent opens made some of them time out — a missing cover

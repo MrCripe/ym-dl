@@ -11,6 +11,8 @@ export type Settings = {
   /// The pre-1.4.0 single template. Only read by the backend migration.
   pathPattern: string;
   quality: number;
+  /// Which numbering `quality` uses; 0 is a config written before 1.4.3.
+  qualityScale: number;
   skipExisting: boolean;
   embedCover: boolean;
   coverOriginal: boolean;

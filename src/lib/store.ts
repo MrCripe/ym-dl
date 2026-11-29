@@ -590,7 +590,14 @@ export const useApp = create<State>((set, get) => ({
       const trackIds = batch.trackIds.filter((id) => !seen.has(id));
       trackIds.forEach((id) => seen.add(id));
       if (trackIds.length > 0) {
-        unique.push({ sourceKind: batch.sourceKind, trackIds, title: batch.title, full: batch.full });
+        unique.push({
+          sourceKind: batch.sourceKind,
+          trackIds,
+          title: batch.title,
+          // Deduplication can shorten the batch; a shortened batch is no
+          // longer the whole album and must not claim a playlist.
+          full: batch.full && trackIds.length === batch.trackIds.length,
+        });
       }
     }
     if (unique.length === 0) return;
@@ -695,22 +702,30 @@ export const useApp = create<State>((set, get) => ({
  * The clipboard usually brings a wall of text with the link buried in it, and
  * people paste several at once, so splitting on whitespace is not enough:
  * anything between `music.yandex.` and the next whitespace is a candidate.
- */
 /**
  * Whether the selection covers the whole source.
  *
- * Only a complete album or discography is a playlist: half an album saved as
- * `.m3u8` claims to be the record and is missing tracks.
+ * A partial album saved as `.m3u8` claims to be the record and is missing
+ * tracks, so only a complete one counts. A playlist is a list of tracks by
+ * definition and is treated the same way when it is downloaded in full.
+ * "Мне нравится" is not: it is an ever-changing collection, not a release.
  */
 export function isFullSource(
   source: { kind: string; tracks: { id: string; available: boolean }[] },
   trackIds: string[],
 ): boolean {
-  if (source.kind !== "album" && source.kind !== "artist") return false;
+  if (source.kind !== "album" && source.kind !== "artist" && source.kind !== "playlist") return false;
   const available = source.tracks.filter((track) => track.available).length;
   return available > 0 && trackIds.length === available;
 }
 
+/**
+ * Every Yandex Music link in a pasted block, in order, without duplicates.
+ *
+ * The clipboard usually brings a wall of text with the link buried in it, and
+ * people paste several at once, so splitting on whitespace is not enough:
+ * anything between `music.yandex.` and the next whitespace is a candidate.
+ */
 export function linksIn(text: string): string[] {
   // The scheme is optional: a link pasted from a chat arrives as
   // "music.yandex.ru/album/…", and requiring "https://" silently dropped it.

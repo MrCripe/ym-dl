@@ -91,7 +91,6 @@ const ru: Dict = {
 
   // --- home ------------------------------------------------------------
   "home.title": "Главная",
-  "home.searchPlaceholder": "Поиск в Яндекс.Музыке",
   "home.searchOrLink": "Название трека или ссылка — можно несколько через пробел",
   "home.searching": "Ищу…",
   "home.searchEmpty": "Ничего не нашлось",
@@ -126,7 +125,6 @@ const ru: Dict = {
   "home.queueUp": "Поднять выше",
   "home.queueDown": "Опустить ниже",
   "home.pasteNoLinks": "В буфере нет ссылок на Яндекс.Музыку",
-  "home.pasteLinks": "Вставить ссылки",
   "home.linksHint": "Ссылки можно вставлять пачкой через пробел — каждая станет отдельной строкой в очереди",
   "home.startQueue": "Начать всё",
   "home.emptyTitle": "Пока ничего не выбрано",
@@ -465,7 +463,6 @@ const en: Dict = {
   "win.close": "Close",
 
   "home.title": "Home",
-  "home.searchPlaceholder": "Search Yandex Music",
   "home.searchOrLink": "Track name or link — several separated by spaces",
   "home.searching": "Searching…",
   "home.searchEmpty": "Nothing found",
@@ -500,7 +497,6 @@ const en: Dict = {
   "home.queueUp": "Move up",
   "home.queueDown": "Move down",
   "home.pasteNoLinks": "The clipboard has no Yandex Music links",
-  "home.pasteLinks": "Paste links",
   "home.linksHint": "Several links can go in at once — they all land in the queue",
   "home.startQueue": "Start all",
   "home.emptyTitle": "Nothing selected yet",

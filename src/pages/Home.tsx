@@ -190,6 +190,7 @@ export default function Home() {
     const links = linksIn(text);
     if (links.length > 1) {
       setHits(null);
+      setUrl("");
       await addLinks(text);
       return;
     }
@@ -199,6 +200,8 @@ export default function Home() {
       await resolve(links[0]);
       return;
     }
+    // The debounce already answered this exact query: asking again would send a
+    // second request for one keypress and make the spinner flicker.
     setSearching(true);
     try {
       setHits(await api.search(text));
@@ -216,6 +219,14 @@ export default function Home() {
       [track.title, track.artist, track.album].join(" ").toLowerCase().includes(needle),
     );
   }, [source, listFilter]);
+
+  // Numbering inside the list must not cost a scan per row: a thousand-track
+  // playlist made every render quadratic.
+  const positionOf = useMemo(() => {
+    const map = new Map<string, number>();
+    (source?.tracks ?? []).forEach((track, index) => map.set(track.id, index));
+    return map;
+  }, [source]);
 
   const available = useMemo(
     () => source?.tracks.filter((track) => track.available).length ?? 0,
@@ -451,10 +462,16 @@ export default function Home() {
                 size="compact"
                 icon="select_all"
                 onClick={() =>
+                  // A filter narrows what the button adds, not what it removes:
+                  // silently dropping rows picked before the word was typed
+                  // loses work the user cannot see any more.
                   listFilter.trim()
-                    ? setSelected(
-                        visibleTracks.filter((track) => track.available).map((track) => track.id),
-                      )
+                    ? setSelected([
+                        ...selected,
+                        ...visibleTracks
+                          .filter((track) => track.available)
+                          .map((track) => track.id),
+                      ])
                     : setAllTracks(true)
                 }
               >
@@ -492,7 +509,7 @@ export default function Home() {
                   <div
                     key={`${track.id}-${index}`}
                     className={`track-row ${track.available ? "" : "disabled"}`}
-                    style={{ ["--i" as string]: Math.min(source.tracks.indexOf(track), 24) }}
+                    style={{ ["--i" as string]: Math.min(positionOf.get(track.id) ?? 0, 24) }}
                     onClick={() => track.available && toggleTrack(track.id)}
                   >
                     <Checkbox
@@ -501,7 +518,7 @@ export default function Home() {
                       label={track.title}
                       onChange={() => toggleTrack(track.id)}
                     />
-                    <span className="index">{source.tracks.indexOf(track) + 1}</span>
+                    <span className="index">{(positionOf.get(track.id) ?? 0) + 1}</span>
                     <div className="grow stack" style={{ minWidth: 0 }}>
                       <span className="title truncate">{track.title}</span>
                       <span className="meta truncate">
