@@ -198,6 +198,24 @@ export type TagPatch = {
   explicit?: boolean;
 };
 
+/// What the catalogues could tell about a track. Missing fields are unknown,
+/// not empty: the editor only fills what it actually got.
+export type TagSuggestion = {
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  albumArtist: string | null;
+  year: number | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  genre: string | null;
+  label: string | null;
+  composer: string | null;
+  isrc: string | null;
+  explicit: boolean | null;
+  sources: string[];
+};
+
 export type ScanReport = {
   scanned: number;
   added: number;
@@ -306,6 +324,8 @@ export const api = {
     call<string | null>("lookup_lyrics", { artist, title, album, durationMs }),
   /// Text of a `.lrc` file the user picked.
   readLrcFile: (path: string) => call<string>("read_lrc_file", { path }),
+  /// Tags suggested by the free catalogues for these values.
+  suggestTags: (artist: string, title: string) => call<TagSuggestion>("suggest_tags", { artist, title }),
 };
 
 export type JobEvents = {

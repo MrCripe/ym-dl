@@ -10,6 +10,7 @@ mod image;
 mod library;
 pub mod live;
 mod lyrics;
+mod metadata;
 mod model;
 mod sign;
 mod startup_log;
@@ -217,7 +218,8 @@ pub fn run() {
             commands::library_scan,
             commands::library_cover,
             commands::library_set_cover,
-            commands::lookup_lyrics,
+            commands::suggest_tags,
+    commands::lookup_lyrics,
     commands::read_lrc_file,
     commands::library_candidates,
     commands::library_link,

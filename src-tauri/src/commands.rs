@@ -662,6 +662,23 @@ pub async fn library_scan(state: State<'_, AppState>) -> Result<crate::library::
     .map_err(|error| format!("{error}"))?
 }
 
+/// Suggested tags for a file, gathered from free catalogues.
+///
+/// The editor sends what it shows, not what is on disk: the user may have
+/// corrected the title a second ago, and the search has to follow that.
+#[tauri::command]
+pub async fn suggest_tags(
+    state: State<'_, AppState>,
+    artist: String,
+    title: String,
+) -> Result<crate::metadata::TagSuggestion, String> {
+    if title.trim().is_empty() {
+        return Err("без названия искать нечего".into());
+    }
+    let client = state.client().map_err(|error| format!("{error:#}"))?;
+    Ok(crate::metadata::suggest(client.http(), &artist, &title).await)
+}
+
 /// Lyrics from lrclib for the tags currently in the editor.
 ///
 /// The editor holds the text the user is about to save, which may already differ

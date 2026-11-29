@@ -433,6 +433,7 @@ function TagEditor({
   const toast = useApp((state) => state.toast);
   const [saving, setSaving] = useState(false);
   const [lyricsBusy, setLyricsBusy] = useState(false);
+  const [enriching, setEnriching] = useState(false);
   const [draft, setDraft] = useState({
     title: track.title,
     artist: track.artist,
@@ -480,6 +481,51 @@ function TagEditor({
       toast(String((error as Error).message), "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  /** Fills the empty fields from MusicBrainz, Deezer and iTunes. */
+  const enrich = async () => {
+    setEnriching(true);
+    try {
+      const found = await api.suggestTags(draft.artist, draft.title);
+      // Only what is empty: a value the user typed is never replaced behind
+      // their back, that is what the diff view is for.
+      const pick = <T,>(current: string, next: T | null) =>
+        current.trim() ? current : next === null ? current : String(next);
+      const next = {
+        ...draft,
+        artist: pick(draft.artist, found.artist),
+        album: pick(draft.album, found.album),
+        albumArtist: pick(draft.albumArtist, found.albumArtist),
+        genre: pick(draft.genre, found.genre),
+        label: pick(draft.label, found.label),
+        composer: pick(draft.composer, found.composer),
+        isrc: pick(draft.isrc, found.isrc),
+        year: draft.year || (found.year === null ? "" : String(found.year)),
+        trackNumber: draft.trackNumber || (found.trackNumber === null ? "" : String(found.trackNumber)),
+        discNumber: draft.discNumber || (found.discNumber === null ? "" : String(found.discNumber)),
+        explicit: draft.explicit || found.explicit === true,
+      };
+      const changed = Object.keys(next).filter(
+        (key) => next[key as keyof typeof next] !== draft[key as keyof typeof draft],
+      );
+      if (changed.length === 0) {
+        toast(t("lib.enrichNothing"), "info");
+        return;
+      }
+      setDraft(next);
+      toast(
+        t("lib.enrichDone", {
+          count: changed.length,
+          sources: found.sources.join(", ") || "—",
+        }),
+        "success",
+      );
+    } catch (error) {
+      toast(String((error as Error).message), "error");
+    } finally {
+      setEnriching(false);
     }
   };
 
@@ -597,6 +643,15 @@ function TagEditor({
             onChange={(value) => setDraft({ ...draft, comment: value })}
           />
           <div className="row">
+            <Button
+              variant="tonal"
+              size="compact"
+              icon="auto_fix_high"
+              disabled={enriching}
+              onClick={() => void enrich()}
+            >
+              {enriching ? t("lib.enriching") : t("lib.enrich")}
+            </Button>
             <Button
               variant="tonal"
               size="compact"
