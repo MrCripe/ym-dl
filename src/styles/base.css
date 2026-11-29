@@ -129,19 +129,19 @@ textarea {
 .app-shell::before {
   background: radial-gradient(
     52% 48% at 30% 24%,
-    color-mix(in srgb, var(--primary) 17%, transparent),
+    color-mix(in srgb, var(--primary) 30%, transparent),
     transparent 100%
   );
-  animation: backdrop-drift-a 44s var(--ease-standard) infinite;
+  animation: backdrop-drift-a 26s var(--ease-standard) infinite;
 }
 
 .app-shell::after {
   background: radial-gradient(
     50% 46% at 72% 76%,
-    color-mix(in srgb, var(--tertiary) 15%, transparent),
+    color-mix(in srgb, var(--tertiary) 26%, transparent),
     transparent 100%
   );
-  animation: backdrop-drift-b 58s var(--ease-standard) infinite;
+  animation: backdrop-drift-b 34s var(--ease-standard) infinite;
 }
 
 @keyframes backdrop-drift-a {
