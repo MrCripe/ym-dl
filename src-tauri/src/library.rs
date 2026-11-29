@@ -26,6 +26,18 @@ pub struct LibraryTrack {
     pub id: i64,
     pub track_id: String,
     pub isrc: String,
+    /// Record label, composer and the page URL the downloader wrote: the tag
+    /// editor shows them, so they have to survive a round trip through the row.
+    pub label: String,
+    pub composer: String,
+    pub comment: String,
+    /// Lyrics as they sit in the file: LRC text keeps its timings.
+    pub lyrics: String,
+    /// `Some(true)` is explicit, `Some(false)` is clean, `None` is unknown.
+    pub explicit: Option<bool>,
+    /// Set when a catalogue search said this file is not there. The quality
+    /// pass skips such a row instead of asking again on every run.
+    pub yandex_missing: bool,
     pub title: String,
     pub artist: String,
     pub album_artist: String,
@@ -54,6 +66,14 @@ pub struct TagPatch {
     pub year: Option<i32>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
+    pub isrc: Option<String>,
+    pub label: Option<String>,
+    pub composer: Option<String>,
+    /// The track page URL, stored in the comment tag.
+    pub comment: Option<String>,
+    /// LRC or plain text; written to the lyrics tag as it is.
+    pub lyrics: Option<String>,
+    pub explicit: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -92,7 +112,7 @@ fn now() -> i64 {
 /// replaced database is then rebuilt on the next call instead of answering
 /// `no such table` until the app is restarted, and a test that points the
 /// registry at a fresh file gets a schema of its own.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Opens the database, creating it on first use.
 ///
@@ -139,7 +159,13 @@ pub fn connect() -> Result<Connection> {
              bitrate       INTEGER NOT NULL DEFAULT 0,
              path          TEXT NOT NULL UNIQUE,
              size_bytes    INTEGER NOT NULL DEFAULT 0,
-             added_at      INTEGER NOT NULL DEFAULT 0
+             added_at      INTEGER NOT NULL DEFAULT 0,
+             label         TEXT NOT NULL DEFAULT '',
+             composer      TEXT NOT NULL DEFAULT '',
+             comment       TEXT NOT NULL DEFAULT '',
+             lyrics        TEXT NOT NULL DEFAULT '',
+             explicit      INTEGER,
+             yandex_state  INTEGER NOT NULL DEFAULT 0
          );
          CREATE INDEX IF NOT EXISTS tracks_track_id ON tracks(track_id);
          CREATE INDEX IF NOT EXISTS tracks_isrc ON tracks(isrc);
@@ -161,13 +187,45 @@ pub fn connect() -> Result<Connection> {
          );
          CREATE INDEX IF NOT EXISTS history_finished ON history(finished_at);",
     )?;
+    // Columns added after the first release are not in the CREATE TABLE above
+    // for an existing file, and CREATE TABLE IF NOT EXISTS does not touch a
+    // table that is already there. Adding what is missing keeps one code path
+    // for a fresh database and for an old one.
+    add_missing_columns(&connection)?;
     connection.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(connection)
 }
 
+/// Every column the current code reads, with the default a row written by an
+/// older version needs. Adding them on open is what lets a database from the
+/// first release keep working without a migration step of its own.
+const LATE_COLUMNS: &[(&str, &str)] = &[
+    ("label", "TEXT NOT NULL DEFAULT ''"),
+    ("composer", "TEXT NOT NULL DEFAULT ''"),
+    ("comment", "TEXT NOT NULL DEFAULT ''"),
+    ("lyrics", "TEXT NOT NULL DEFAULT ''"),
+    ("explicit", "INTEGER"),
+    ("yandex_state", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+fn add_missing_columns(connection: &Connection) -> Result<()> {
+    let mut statement = connection.prepare("PRAGMA table_info(tracks)")?;
+    let existing: std::collections::HashSet<String> = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (name, definition) in LATE_COLUMNS {
+        if existing.contains(*name) {
+            continue;
+        }
+        connection.execute_batch(&format!("ALTER TABLE tracks ADD COLUMN {name} {definition}"))?;
+    }
+    Ok(())
+}
+
 const COLUMNS: &str = "id, track_id, isrc, title, artist, album_artist, album, genre, year,
                        track_number, disc_number, duration_ms, codec, bitrate, path,
-                       size_bytes, added_at";
+                       size_bytes, added_at, label, composer, comment, lyrics, explicit,
+                       yandex_state";
 
 fn to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     Ok(LibraryTrack {
@@ -188,6 +246,12 @@ fn to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
         path: row.get(14)?,
         size_bytes: row.get::<_, i64>(15)?.max(0) as u64,
         added_at: row.get(16)?,
+        label: row.get(17)?,
+        composer: row.get(18)?,
+        comment: row.get(19)?,
+        lyrics: row.get(20)?,
+        explicit: row.get::<_, Option<i64>>(21)?.map(|value| value != 0),
+        yandex_missing: row.get::<_, i64>(22)? != 0,
     })
 }
 
@@ -198,8 +262,10 @@ pub fn record(entry: &LibraryTrack) -> Result<i64> {
     connection.execute(
         "INSERT INTO tracks (track_id, isrc, title, artist, album_artist, album, genre,
                              year, track_number, disc_number, duration_ms, codec, bitrate,
-                             path, size_bytes, added_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                             path, size_bytes, added_at, label, composer, comment, lyrics,
+                             explicit)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 ?17, ?18, ?19, ?20, ?21)
          ON CONFLICT(path) DO UPDATE SET
              track_id = excluded.track_id,
              isrc = excluded.isrc,
@@ -214,7 +280,12 @@ pub fn record(entry: &LibraryTrack) -> Result<i64> {
              duration_ms = excluded.duration_ms,
              codec = excluded.codec,
              bitrate = excluded.bitrate,
-             size_bytes = excluded.size_bytes",
+             size_bytes = excluded.size_bytes,
+             label = excluded.label,
+             composer = excluded.composer,
+             comment = excluded.comment,
+             lyrics = excluded.lyrics,
+             explicit = excluded.explicit",
         params![
             entry.track_id,
             entry.isrc,
@@ -232,6 +303,11 @@ pub fn record(entry: &LibraryTrack) -> Result<i64> {
             entry.path,
             entry.size_bytes as i64,
             added,
+            entry.label,
+            entry.composer,
+            entry.comment,
+            entry.lyrics,
+            entry.explicit.map(i64::from),
         ],
     )?;
     Ok(connection.query_row(
@@ -341,10 +417,30 @@ pub fn update_metadata(id: i64, patch: &TagPatch) -> Result<Option<LibraryTrack>
     if let Some(value) = patch.disc_number {
         entry.disc_number = Some(value);
     }
+    if let Some(value) = &patch.isrc {
+        entry.isrc = value.clone();
+    }
+    if let Some(value) = &patch.label {
+        entry.label = value.clone();
+    }
+    if let Some(value) = &patch.composer {
+        entry.composer = value.clone();
+    }
+    if let Some(value) = &patch.comment {
+        entry.comment = value.clone();
+    }
+    if let Some(value) = &patch.lyrics {
+        entry.lyrics = value.clone();
+    }
+    if let Some(value) = patch.explicit {
+        entry.explicit = Some(value);
+    }
     connect()?.execute(
         "UPDATE tracks SET title = ?1, artist = ?2, album_artist = ?3, album = ?4,
-                          genre = ?5, year = ?6, track_number = ?7, disc_number = ?8
-         WHERE id = ?9",
+                          genre = ?5, year = ?6, track_number = ?7, disc_number = ?8,
+                          isrc = ?9, label = ?10, composer = ?11, comment = ?12,
+                          lyrics = ?13, explicit = ?14
+         WHERE id = ?15",
         params![
             entry.title,
             entry.artist,
@@ -354,6 +450,12 @@ pub fn update_metadata(id: i64, patch: &TagPatch) -> Result<Option<LibraryTrack>
             entry.year,
             entry.track_number,
             entry.disc_number,
+            entry.isrc,
+            entry.label,
+            entry.composer,
+            entry.comment,
+            entry.lyrics,
+            entry.explicit.map(i64::from),
             id,
         ],
     )?;
@@ -439,6 +541,11 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
         let entry = LibraryTrack {
             track_id: crate::audio::track_id_from_url(&metadata.comment).unwrap_or_default(),
             isrc: metadata.isrc,
+            label: metadata.label,
+            composer: metadata.composer,
+            comment: metadata.comment,
+            lyrics: metadata.lyrics,
+            explicit: metadata.explicit,
             title: metadata.title,
             artist: metadata.artist,
             album_artist: metadata.album_artist,

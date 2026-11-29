@@ -9,7 +9,7 @@ import {
 } from "../lib/api";
 import { useApp } from "../lib/store";
 import { useLang, useT } from "../lib/i18n";
-import { Badge, Button, Icon, IconButton, Progress, Segmented, TextField } from "../components/ui";
+import { Badge, Button, Icon, IconButton, Progress, Segmented, Switch, TextField } from "../components/ui";
 
 /**
  * Covers are read from the file on demand and kept for the session: a list of a
@@ -419,6 +419,13 @@ function TagEditor({
     genre: track.genre,
     year: track.year ? String(track.year) : "",
     trackNumber: track.trackNumber ? String(track.trackNumber) : "",
+    discNumber: track.discNumber ? String(track.discNumber) : "",
+    isrc: track.isrc,
+    label: track.label,
+    composer: track.composer,
+    comment: track.comment,
+    lyrics: track.lyrics,
+    explicit: track.explicit === true,
   });
 
   const save = async () => {
@@ -429,12 +436,20 @@ function TagEditor({
       albumArtist: draft.albumArtist,
       album: draft.album,
       genre: draft.genre,
+      isrc: draft.isrc,
+      label: draft.label,
+      composer: draft.composer,
+      comment: draft.comment,
+      lyrics: draft.lyrics,
+      explicit: draft.explicit,
     };
     // Empty numbers must not become 0: that would write a wrong track number.
     const year = Number.parseInt(draft.year, 10);
     if (Number.isFinite(year)) patch.year = year;
     const number = Number.parseInt(draft.trackNumber, 10);
     if (Number.isFinite(number)) patch.trackNumber = number;
+    const disc = Number.parseInt(draft.discNumber, 10);
+    if (Number.isFinite(disc)) patch.discNumber = disc;
     try {
       await api.libraryUpdate(track.id, patch);
       toast(t("lib.saved"), "success");
@@ -492,6 +507,48 @@ function TagEditor({
               onChange={(value) => setDraft({ ...draft, trackNumber: value })}
             />
           </div>
+          <div className="modal-grid">
+            <TextField
+              label={t("lib.fieldDisc")}
+              value={draft.discNumber}
+              onChange={(value) => setDraft({ ...draft, discNumber: value })}
+            />
+            <TextField
+              label={t("lib.fieldIsrc")}
+              value={draft.isrc}
+              onChange={(value) => setDraft({ ...draft, isrc: value })}
+            />
+          </div>
+          <TextField
+            label={t("lib.fieldLabel")}
+            value={draft.label}
+            onChange={(value) => setDraft({ ...draft, label: value })}
+          />
+          <TextField
+            label={t("lib.fieldComposer")}
+            value={draft.composer}
+            onChange={(value) => setDraft({ ...draft, composer: value })}
+          />
+          <TextField
+            label={t("lib.fieldComment")}
+            value={draft.comment}
+            onChange={(value) => setDraft({ ...draft, comment: value })}
+          />
+          <label className="lib-lyrics-field">
+            <span className="md-body-sm">{t("lib.fieldLyrics")}</span>
+            <textarea
+              value={draft.lyrics}
+              rows={8}
+              spellCheck={false}
+              placeholder={t("lib.lyricsPlaceholder")}
+              onChange={(event) => setDraft({ ...draft, lyrics: event.target.value })}
+            />
+          </label>
+          <Switch
+            label={t("lib.fieldExplicit")}
+            checked={draft.explicit}
+            onChange={(value) => setDraft({ ...draft, explicit: value })}
+          />
           <p className="lib-hint">{t("lib.editNote")}</p>
         </div>
 

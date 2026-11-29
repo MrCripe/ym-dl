@@ -602,14 +602,15 @@ fn update_tags_of(
         track_number: patch.track_number.or(current.track_number),
         disc_number: patch.disc_number.or(current.disc_number),
         genre: Some(pick(&patch.genre, &current.genre)),
-        isrc: Some(current.isrc.clone()).filter(|code| !code.is_empty()),
-        label: Some(current.label.clone()).filter(|text| !text.is_empty()),
-        explicit: current.explicit,
-        composer: Some(current.composer.clone()).filter(|text| !text.is_empty()),
+        isrc: Some(pick(&patch.isrc, &current.isrc)).filter(|code| !code.is_empty()),
+        label: Some(pick(&patch.label, &current.label)).filter(|text| !text.is_empty()),
+        // `None` keeps what the file has, `Some` is what the editor sent.
+        explicit: patch.explicit.or(current.explicit),
+        composer: Some(pick(&patch.composer, &current.composer)).filter(|text| !text.is_empty()),
         // Carried over from the file: a tag rewrite must not drop them.
         cover: crate::audio::read_cover(&path),
-        lyrics: Some(current.lyrics.clone()).filter(|text| !text.is_empty()),
-        url: current.comment.clone(),
+        lyrics: Some(pick(&patch.lyrics, &current.lyrics)).filter(|text| !text.is_empty()),
+        url: pick(&patch.comment, &current.comment),
         compatibility_level,
         _marker: std::marker::PhantomData,
     };

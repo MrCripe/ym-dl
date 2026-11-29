@@ -160,6 +160,15 @@ export type LibraryTrack = {
   year: number | null;
   trackNumber: number | null;
   discNumber: number | null;
+  /// Everything the tag editor can change, read back from the file.
+  label: string;
+  composer: string;
+  comment: string;
+  lyrics: string;
+  explicit: boolean | null;
+  /// The quality pass could not find this file in the catalogue and the user
+  /// said so: it is skipped instead of being asked about on every run.
+  yandexMissing: boolean;
   durationMs: number;
   codec: string;
   bitrate: number;
@@ -177,6 +186,12 @@ export type TagPatch = {
   year?: number;
   trackNumber?: number;
   discNumber?: number;
+  isrc?: string;
+  label?: string;
+  composer?: string;
+  comment?: string;
+  lyrics?: string;
+  explicit?: boolean;
 };
 
 export type ScanReport = {
