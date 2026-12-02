@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { ICON_FALLBACK, ICON_NAMES } from "../lib/icons";
 
@@ -104,7 +105,8 @@ export function IconButton({
   size?: "default" | "small";
   filled?: boolean;
   disabled?: boolean;
-  onClick?: () => void;
+  /// Receives the click, so a caller can anchor a menu at the button.
+  onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   className?: string;
 }) {
   const ripple = useRipple();
@@ -117,7 +119,7 @@ export function IconButton({
       className={`icon-btn ${variant === "standard" ? "" : variant} ${size === "small" ? "small" : ""} ${className}`.trim()}
       onClick={(event) => {
         ripple(event);
-        onClick?.();
+        onClick?.(event);
       }}
     >
       <Icon name={icon} filled={filled} />
@@ -359,6 +361,60 @@ export function Badge({
   );
 }
 
+
+/**
+ * Puts focus inside the dialog on open and back where it was on close.
+ *
+ * Without it the scrim's Escape handler never fires: it only hears keys while
+ * the focus is inside the dialog. Every sheet in the app shares this, so the
+ * behaviour is one implementation instead of one per sheet.
+ */
+export function useModalFocus<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+
+  useLayoutEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    return () => previous?.focus();
+  }, []);
+
+  return ref;
+}
+
+/**
+ * The dialog shell: a scrim, a focused card, Escape to close.
+ *
+ * `children` is the card content; the caller keeps its own head and foot so a
+ * sheet can lay its actions out the way its content needs.
+ */
+export function Modal({
+  label,
+  onClose,
+  children,
+  wide,
+}: {
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+  /** A table or a long list needs more room than a form does. */
+  wide?: boolean;
+}) {
+  const card = useModalFocus<HTMLDivElement>();
+  return createPortal(
+    <div
+      className="modal-scrim"
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      onKeyDown={(event) => event.key === "Escape" && onClose()}
+    >
+      <div className={"modal-card" + (wide ? " wide" : "")} ref={card} tabIndex={-1}>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
 export function Progress({ value, indeterminate }: { value: number; indeterminate?: boolean }) {
   return (
     <div className={`progress ${indeterminate ? "indeterminate" : ""}`}>

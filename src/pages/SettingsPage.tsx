@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import FormatDialog, { previewPath } from "../components/FormatDialog";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type EnvironmentInfo, type UpdateEntry } from "../lib/api";
@@ -6,6 +7,24 @@ import { findUpdate } from "../lib/update";
 import { useApp } from "../lib/store";
 import { useT, useLang } from "../lib/i18n";
 import { Badge, Button, Icon, Segmented, Slider, Switch, TextField } from "../components/ui";
+
+/// The left navigation, in the order the feed presents the sections: the active
+/// entry follows the scroll, and two different orders make the highlight jump.
+const NAV: { id: string; icon: string; label: string }[] = [
+  { id: "account", icon: "person", label: "set.account" },
+  { id: "files", icon: "folder", label: "set.files" },
+  { id: "layout", icon: "queue_music", label: "set.layout" },
+  { id: "tags", icon: "subtitles", label: "set.tags" },
+  { id: "what", icon: "tune", label: "set.what" },
+  { id: "network", icon: "network_check", label: "set.network" },
+  { id: "flac", icon: "audio_file", label: "set.flac" },
+  { id: "extras", icon: "queue_music", label: "set.extras" },
+  { id: "appearance", icon: "palette", label: "set.appearance" },
+  { id: "updates", icon: "system_update", label: "set.updates" },
+  { id: "token", icon: "key", label: "set.token" },
+  { id: "about", icon: "info", label: "set.about" },
+  { id: "playback", icon: "play_arrow", label: "set.playback" },
+];
 
 const ACCENTS: { value: string; key: string; color: string }[] = [
   { value: "violet", key: "set.violet", color: "#6750a4" },
@@ -100,6 +119,46 @@ export default function SettingsPage() {
   const toast = useApp((state) => state.toast);
   const account = useApp((state) => state.account);
 
+  // Which nav entry is lit. It follows the scroll, so it is state rather than a
+  // constant: the user reads it as "where am I", not "where did I click last".
+  const [active, setActive] = useState<string>(NAV[0].id);
+  const feed = useRef<HTMLDivElement>(null);
+
+  /// Scrolls the feed to a section and marks it active at once: waiting for the
+  /// scroll to settle would make the click feel ignored.
+  const jump = (id: string) => {
+    const container = feed.current;
+    const target = container?.querySelector<HTMLElement>(`[data-section="${id}"]`);
+    if (!container || !target) return;
+    setActive(id);
+    // The section header, not the card: a card scrolled to its own top hides the
+    // title that says which section this is.
+    const offset = target.offsetTop - container.offsetTop - 12;
+    container.scrollTo({ top: Math.max(0, offset), behavior: "smooth" });
+  };
+
+  // The active entry follows the scroll. The observer watches the section titles
+  // with a band across the top of the feed, so the lit entry is the one being
+  // read rather than the one nearest the pointer.
+  useEffect(() => {
+    const container = feed.current;
+    if (!container) return;
+    const titles = Array.from(container.querySelectorAll<HTMLElement>("[data-section]"));
+    if (!titles.length) return;
+    const onScroll = () => {
+      const line = container.scrollTop + 80;
+      let current = titles[0].dataset.section ?? NAV[0].id;
+      for (const title of titles) {
+        if (title.offsetTop - container.offsetTop <= line) {
+          current = title.dataset.section ?? current;
+        }
+      }
+      setActive(current);
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => container.removeEventListener("scroll", onScroll);
+  }, []);
   const [env, setEnv] = useState<EnvironmentInfo | null>(null);
   const [updates, setUpdates] = useState<UpdateEntry[] | null>(null);
   const [checking, setChecking] = useState(false);
@@ -139,15 +198,33 @@ export default function SettingsPage() {
   const expiry = account?.expires ? formatExpiry(account.expires, lang) : "";
 
   return (
-    <div className="page">
-      <div className="page-narrow settings-page">
+    <div className="page settings-page">
+      <nav className="settings-nav" aria-label={t("set.sectionsDesc")}>
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={"settings-nav-item" + (active === item.id ? " active" : "")}
+            aria-current={active === item.id ? "true" : undefined}
+            onClick={() => jump(item.id)}
+          >
+            {/* The glyph never changes shape: switching between outlined and
+                filled made the icon blink on every scroll step. The active row
+                is told by its background and colour instead. */}
+            <Icon name={item.icon} />
+            <span>{t(item.label)}</span>
+          </button>
+        ))}
+      </nav>
+
+      <div className="settings-feed" ref={feed}>
         <div className="page-header">
           <div>
             <h1>{t("set.title")}</h1>
           </div>
         </div>
 
-        <Section icon="person" title={t("set.account")}>
+        <Section id="account" icon="person" title={t("set.account")}>
           <Row
             name={t("wiz.account")}
             desc={account ? account.login : t("set.accountDesc")}
@@ -211,7 +288,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="folder" title={t("set.files")}>
+        <Section id="files" icon="folder" title={t("set.files")}>
           <Row
             name={t("set.folder")}
             control={
@@ -275,7 +352,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="queue_music" title={t("set.layout")}>
+        <Section id="layout" icon="queue_music" title={t("set.layout")}>
           <p className="layout-intro">{t("set.layoutDesc")}</p>
           <LayoutGroup
             index={0}
@@ -306,7 +383,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="subtitles" title={t("set.tags")}>
+        <Section id="tags" icon="subtitles" title={t("set.tags")}>
           <Row
             name={t("set.cover")}
             desc={t("set.coverDesc")}
@@ -396,7 +473,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="tune" title={t("set.what")}>
+        <Section id="what" icon="tune" title={t("set.what")}>
           <Row
             name={t("set.onlyMusic")}
             desc={t("set.onlyMusicDesc")}
@@ -432,7 +509,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="network_check" title={t("set.network")} collapsible>
+        <Section id="network" icon="network_check" title={t("set.network")} collapsible>
           <Row
             name={t("set.parallel")}
             desc={t("set.parallelDesc")}
@@ -516,7 +593,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="audio_file" title={t("set.flac")}>
+        <Section id="flac" icon="audio_file" title={t("set.flac")}>
           <Row
             name={t("set.extractFlac")}
             desc={t("set.extractFlacDesc")}
@@ -530,7 +607,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="queue_music" title={t("set.extras")}>
+        <Section id="extras" icon="queue_music" title={t("set.extras")}>
           <Row
             name={t("set.sidecarCover")}
             desc={t("set.sidecarCoverDesc")}
@@ -566,17 +643,7 @@ export default function SettingsPage() {
               }
             />
           ) : null}
-          <Row
-            name={t("set.searchMissing")}
-            desc={t("set.searchMissingDesc")}
-            control={
-              <Switch
-                checked={draft.searchMissing}
-                label={t("set.searchMissing")}
-                onChange={(value) => patch({ searchMissing: value })}
-              />
-            }
-          />
+
           <Row
             name={t("set.extendedTags")}
             desc={t("set.extendedTagsDesc")}
@@ -590,7 +657,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="palette" title={t("set.appearance")}>
+        <Section id="appearance" icon="palette" title={t("set.appearance")}>
           <Row
             name={t("set.theme")}
             desc={t("set.themeDesc")}
@@ -643,7 +710,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="system_update" title={t("set.updates")}>
+        <Section id="updates" icon="system_update" title={t("set.updates")}>
           <Row
             name={t("set.autoCheck")}
             desc={t("set.autoCheckDesc")}
@@ -690,7 +757,7 @@ export default function SettingsPage() {
           ))}
         </Section>
 
-        <Section icon="key" title={t("set.token")}>
+        <Section id="token" icon="key" title={t("set.token")}>
           <Row
             name={t("set.configPath")}
             desc={t("set.configPathDesc")}
@@ -717,7 +784,7 @@ export default function SettingsPage() {
           />
         </Section>
 
-        <Section icon="info" title={t("set.about")}>
+        <Section id="about" icon="info" title={t("set.about")}>
           <Row
             name={t("set.aboutApp")}
             control={<Badge tone="primary">{env?.appVersion ?? "—"}</Badge>}
@@ -753,6 +820,24 @@ export default function SettingsPage() {
             }
           />
         </Section>
+
+        <Section id="playback" icon="play_arrow" title={t("set.playback")}>
+          <p className="layout-intro">{t("set.playbackDesc")}</p>
+          <div className="hotkey-list">
+            {[
+              ["Space", "set.hotPlay"],
+              ["← →", "set.hotSeek"],
+              ["↑ ↓", "set.hotVolume"],
+              ["N / P", "set.hotNext"],
+              ["L", "set.hotLyrics"],
+            ].map(([keys, label]) => (
+              <div className="hotkey-row" key={keys}>
+                <kbd>{keys}</kbd>
+                <span>{t(label)}</span>
+              </div>
+            ))}
+          </div>
+        </Section>
       </div>
     </div>
   );
@@ -778,36 +863,6 @@ function formatExpiry(value: string, lang: string): string {
 }
 
 /** Sample values used to show what a template produces before it is used. */
-const SAMPLE: Record<string, string> = {
-  "#title": "Smells Like Teen Spirit",
-  "#track-artist": "Nirvana",
-  "#album-artist": "Nirvana",
-  "#album": "Nevermind",
-  "#year": "1991",
-  "#number-padded": "05",
-  "#number": "5",
-  "#disc-number-padded": "01",
-  "#disc-number": "1",
-  "#track-id": "140590156",
-  "#album-id": "42206349",
-  "#artist-id": "12345",
-};
-
-/**
- * Renders a template with sample values, so the folder it produces is visible
- * while it is being typed rather than after a download lands somewhere odd.
- */
-function previewPath(pattern: string): string {
-  // Longest keys first: `#number-padded` must win over `#number`, or the result
-  // reads "05-padded".
-  const keys = Object.keys(SAMPLE).sort((a, b) => b.length - a.length);
-  let result = pattern;
-  for (const key of keys) {
-    result = result.split(key).join(SAMPLE[key]);
-  }
-  return `${result.trim() || "—"}.flac`;
-}
-
 /**
  * One source's path template: presets plus a custom field.
  *
@@ -833,6 +888,10 @@ function LayoutGroup({
   onChange: (value: string) => void;
 }) {
   const t = useT();
+  const [editing, setEditing] = useState(false);
+  // 0 AAC 64, 1 AAC 192, 2 MP3 320, 3 FLAC: the preview names the real file.
+  const quality = useApp((state) => (state.settingsDraft ?? state.settings)?.quality ?? 3);
+  const extension = quality >= 3 ? "flac" : quality === 2 ? "mp3" : "m4a";
   const isCustom = !presets.some((preset) => preset.pattern === value);
 
   return (
@@ -861,29 +920,47 @@ function LayoutGroup({
       </div>
 
       <div className="layout-custom">
-        <TextField
-          label={isCustom ? t("set.layoutCustom") : t("set.layoutCustomOptional")}
-          value={value}
-          icon="edit"
-          quiet
-          onChange={onChange}
-        />
+        <div className="layout-current">
+          <code className="layout-pattern">{value || t("set.layoutEmpty")}</code>
+          <Button
+            variant="tonal"
+            size="compact"
+            icon="edit"
+            onClick={() => setEditing(true)}
+          >
+            {isCustom ? t("set.layoutCustom") : t("set.layoutCustomOptional")}
+          </Button>
+        </div>
         {/* Keyed by the template: a new value remounts the element, which is
             what replays the fade on every change. */}
         <code className="layout-preview" key={value}>
-          {previewPath(value)}
+          {previewPath(value, extension)}
         </code>
       </div>
+
+      {editing ? (
+        <FormatDialog
+          title={t("format.title")}
+          extension={extension}
+          presets={presets}
+          value={value}
+          onSave={onChange}
+          onClose={() => setEditing(false)}
+        />
+      ) : null}
     </div>
   );
 }
 
 function Section({
+  id,
   icon,
   title,
   children,
   collapsible = false,
 }: {
+  /// Stable key for the navigation, independent of the translated heading.
+  id: string;
   icon: string;
   title: string;
   children: ReactNode;
@@ -894,7 +971,9 @@ function Section({
   const [open, setOpen] = useState(!collapsible);
   return (
     <>
-      <div className="section-title">
+      {/* The nav finds its target by this attribute, and the scroll spy reads it
+          back: the id is the only thing that ties the two together. */}
+      <div className="section-title" data-section={id}>
         <Icon name={icon} filled />
         {title}
         {collapsible ? (

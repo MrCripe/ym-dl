@@ -10,6 +10,7 @@ import Home from "./pages/Home";
 import Downloads from "./pages/Downloads";
 import Library from "./pages/Library";
 import PlayerBar from "./components/PlayerBar";
+import NowPlaying from "./components/NowPlaying";
 import SettingsPage from "./pages/SettingsPage";
 
 const NAV: { key: Page; icon: string; labelKey: string }[] = [
@@ -34,6 +35,19 @@ export default function App() {
   const appearance = settingsDraft ?? settings;
   const downloading = useApp((state) => state.downloading);
   const init = useApp((state) => state.init);
+
+  // The webview's own context menu (reload, save as, print) belongs to a browser,
+  // not to this app. Rows and cards open their own menus; everything else just
+  // does not offer one.
+  useEffect(() => {
+    const block = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea")) return;
+      event.preventDefault();
+    };
+    window.addEventListener("contextmenu", block);
+    return () => window.removeEventListener("contextmenu", block);
+  }, []);
   const toasts = useApp((state) => state.toasts);
   const dismissToast = useApp((state) => state.dismissToast);
   const availableUpdate = useApp((state) => state.availableUpdate);
@@ -195,6 +209,7 @@ export default function App() {
       )}
 
       <PlayerBar />
+      <NowPlaying />
       <UpdateBanner />
     </div>
   );

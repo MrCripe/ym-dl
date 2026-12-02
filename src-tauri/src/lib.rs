@@ -12,6 +12,7 @@ pub mod live;
 mod lyrics;
 mod metadata;
 mod model;
+mod quality;
 mod sign;
 mod startup_log;
 mod updates;
@@ -217,6 +218,7 @@ pub fn run() {
             commands::library_delete,
             commands::library_scan,
             commands::library_cover,
+            commands::library_covers,
             commands::library_set_cover,
             commands::suggest_tags,
     commands::lookup_lyrics,
@@ -226,6 +228,9 @@ pub fn run() {
     commands::library_mark_missing,
     commands::library_upgrade,
             commands::library_upgrade_all,
+            commands::library_quality,
+            commands::library_lyrics,
+            commands::track_metadata_preview,
         ])
         .run(tauri::generate_context!())
         .expect("не удалось запустить приложение");

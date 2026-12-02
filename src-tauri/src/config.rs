@@ -79,11 +79,6 @@ pub struct Settings {
     pub mp3_copy: bool,
     /// Write `explicit`, `label` and `composer` when the service provides them.
     pub extended_tags: bool,
-    /// When the quality pass meets a file with no catalogue id (added by hand or
-    /// picked up by a folder scan), offer the closest matches and let the user
-    /// link one. Turning it off leaves those files alone.
-    #[serde(default)]
-    pub search_missing: bool,
 }
 
 impl Default for Settings {
@@ -123,7 +118,6 @@ impl Default for Settings {
             quality_scale: 1,
             mp3_copy: false,
             extended_tags: true,
-            search_missing: true,
         }
     }
 }

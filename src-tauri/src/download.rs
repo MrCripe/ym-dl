@@ -960,22 +960,24 @@ pub async fn upgrade_library(
         }
         progress.title = entry.title.clone();
         let _ = app.emit(EVENT_UPGRADE, progress.clone());
-        // No catalogue id: the pass cannot check this file, and the user is the
-        // only one who can say which track it is. Asking right when the pass
-        // reaches it is what the whole "найти трек" feature is for.
-        if entry.track_id.trim().is_empty() {
-            if settings.search_missing {
-                let _ = app.emit(EVENT_NEEDS_MATCH, entry.clone());
-            }
-            progress.failed += 1;
+        // Counted without a request: a library of FLAC would otherwise pay one
+        // network round trip per track to be told what the codec already says.
+        // This comes before the id check on purpose: a lossless file has nothing
+        // to improve, so it is neither asked about nor counted as a failure.
+        if is_lossless(&entry.codec) {
+            progress.best += 1;
             progress.done += 1;
             let _ = app.emit(EVENT_UPGRADE, progress.clone());
             continue;
         }
-        // Counted without a request: a library of FLAC would otherwise pay one
-        // network round trip per track to be told what the codec already says.
-        if is_lossless(&entry.codec) {
-            progress.best += 1;
+        // No catalogue id: the pass cannot check this file, and the user is the
+        // only one who can say which track it is. Asking right when the pass
+        // reaches it is what the whole "найти трек" feature is for.
+        if entry.track_id.trim().is_empty() {
+            // Always offered: the picker is the only way to compare a file that
+            // has no catalogue id, and the answer is remembered per file.
+            let _ = app.emit(EVENT_NEEDS_MATCH, entry.clone());
+            progress.failed += 1;
             progress.done += 1;
             let _ = app.emit(EVENT_UPGRADE, progress.clone());
             continue;

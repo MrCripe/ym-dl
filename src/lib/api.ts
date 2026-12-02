@@ -43,7 +43,7 @@ export type Settings = {
   /// Write `explicit`, `label` and `composer` when the service provides them.
   extendedTags: boolean;
   /// Offer catalogue matches for files that have no track id.
-  searchMissing: boolean;
+
 };
 
 export type AccountInfo = {
@@ -181,6 +181,48 @@ export type LibraryTrack = {
   addedAt: number;
 };
 
+/// One field as the metadata sheet shows it: what the file has and what it would
+/// get.
+export type MetadataDiff = { field: string; before: string; after: string };
+
+/// What the catalogues would change, and where the answers came from.
+export type MetadataProposal = {
+  diffs: MetadataDiff[];
+  /// Exactly the fields in `diffs`, ready for `libraryUpdate`.
+  patch: TagPatch;
+  sources: string[];
+  /// Catalogue rows, so a wrong guess can be replaced with a right one.
+  candidates: SearchTrack[];
+  note: string;
+};
+
+/// What the analyzer measured on one file.
+export type QualityReport = {
+  verdict: "ok" | "suspicious" | "broken";
+  /// Why the verdict came out that way, in the words the sheet shows.
+  reasons: string[];
+  codec: string;
+  sampleRate: number;
+  channels: number;
+  /// What the file claims in STREAMINFO.
+  bitsPerSample: number;
+  /// What the samples can actually carry: a 16-bit master upscaled to 24 has 16.
+  effectiveBits: number;
+  durationMs: number;
+  md5Streaminfo: string;
+  md5Computed: string;
+  /// `null` when there is nothing to compare against.
+  md5Ok: boolean | null;
+  peakDb: number;
+  rmsDb: number;
+  dynamicRangeDb: number;
+  clippingSamples: number;
+  clippingPercent: number;
+  /// Where the spectrum ends, in Hz. `null` when it reaches Nyquist.
+  spectralCutoffHz: number | null;
+  analyzedAt: number;
+};
+
 export type TagPatch = {
   title?: string;
   artist?: string;
@@ -309,6 +351,10 @@ export const api = {
   libraryDelete: (id: number) => call<string>("library_delete", { id }),
   libraryScan: () => call<ScanReport>("library_scan"),
   libraryCover: (id: number) => call<string | null>("library_cover", { id }),
+  /// Covers for many rows in one call: a request per row opened a database
+  /// connection per row, and the slowest ones came back without a picture.
+  libraryCovers: (ids: number[]) =>
+    call<Record<string, string>>("library_covers", { ids }),
   librarySetCover: (id: number, path: string) =>
     call<void>("library_set_cover", { id, path }),
   libraryUpgrade: (id: number) => call<UpgradeOutcome>("library_upgrade", { id }),
@@ -327,6 +373,15 @@ export const api = {
   readLrcFile: (path: string) => call<string>("read_lrc_file", { path }),
   /// Tags suggested by the free catalogues for these values.
   suggestTags: (artist: string, title: string) => call<TagSuggestion>("suggest_tags", { artist, title }),
+  /// The lyrics of one file, read when the player opens it.
+  libraryLyrics: (id: number) => call<string>("library_lyrics", { id }),
+  /// Measures a file, or answers from the cache until the file changes size.
+  libraryQuality: (id: number, refresh = false) =>
+    call<QualityReport>("library_quality", { id, refresh }),
+  /// What the catalogues would change. Reads only: nothing is written until
+  /// the confirmed patch goes back through `libraryUpdate`.
+  trackMetadataPreview: (id: number) =>
+    call<MetadataProposal>("track_metadata_preview", { id }),
 };
 
 export type JobEvents = {

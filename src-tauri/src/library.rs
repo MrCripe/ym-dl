@@ -64,6 +64,9 @@ pub struct LibraryTrack {
     pub path: String,
     pub size_bytes: u64,
     pub added_at: i64,
+    // The quality measurement is not a field here: it is a kilobyte of JSON per
+    // row that the list never shows, and it is read by `quality_of` when the
+    // sheet actually opens.
 }
 
 /// Editable fields: only what the user can change in the tag editor.
@@ -238,6 +241,11 @@ const LATE_COLUMNS: &[(&str, &str)] = &[
     ("lyrics", "TEXT NOT NULL DEFAULT ''"),
     ("explicit", "INTEGER"),
     ("yandex_state", "INTEGER NOT NULL DEFAULT 0"),
+    // The last quality measurement, as JSON, and the file size it described. A
+    // rewritten file changes its size, which is what invalidates the cache.
+    ("quality", "TEXT NOT NULL DEFAULT ''"),
+    ("quality_size", "INTEGER NOT NULL DEFAULT 0"),
+    ("quality_mtime", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 fn add_missing_columns(connection: &Connection) -> Result<()> {
@@ -262,6 +270,16 @@ fn add_missing_columns(connection: &Connection) -> Result<()> {
 const COLUMNS: &str = "id, track_id, isrc, title, artist, album_artist, album, genre, year,
                        track_number, disc_number, duration_ms, codec, bitrate, path,
                        size_bytes, added_at, label, composer, comment, lyrics, explicit,
+                       yandex_state";
+
+/// The list query, with the lyrics left behind.
+///
+/// A row carries the whole text of the song, and the list is reloaded on every
+/// keystroke of the filter: only the player needs the words, and it asks for
+/// them by id.
+const LIST_COLUMNS: &str = "id, track_id, isrc, title, artist, album_artist, album, genre, year,
+                       track_number, disc_number, duration_ms, codec, bitrate, path,
+                       size_bytes, added_at, label, composer, comment, '' AS lyrics, explicit,
                        yandex_state";
 
 fn to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
@@ -376,14 +394,14 @@ fn sort_column(sort: &str) -> &'static str {
 }
 
 /// Everything in the library, ordered and optionally narrowed by a search word.
-pub fn list(sort: &str, descending: bool, filter: &str) -> Result<Vec<LibraryTrack>> {
+pub fn list(root: &Path, sort: &str, descending: bool, filter: &str) -> Result<Vec<LibraryTrack>> {
     let connection = connect()?;
     let column = sort_column(sort);
     let direction = if descending { "DESC" } else { "ASC" };
     // `IS NULL` first keeps tracks with no year or no album from piling up at the
     // top of an ascending sort, which is where SQLite would otherwise put them.
     let query = format!(
-        "SELECT {COLUMNS} FROM tracks
+        "SELECT {LIST_COLUMNS} FROM tracks
          ORDER BY {column} IS NULL, {column} {direction}, title COLLATE NOCASE ASC"
     );
     let mut statement = connection.prepare(&query)?;
@@ -396,11 +414,50 @@ pub fn list(sort: &str, descending: bool, filter: &str) -> Result<Vec<LibraryTra
     let mut result = Vec::new();
     for row in rows {
         let entry = row?;
+        if !under(Path::new(&entry.path), root) {
+            continue;
+        }
         if needle.is_empty() || contains(&entry, &needle) {
             result.push(entry);
         }
     }
     Ok(result)
+}
+
+/// Whether a path sits inside the download folder.
+///
+/// The comparison is canonicalised first, because Windows reports one folder in
+/// more than one spelling (drive case, 8.3 names, a symlinked profile) and a
+/// plain string prefix test would then hide the user own library. When either
+/// side has no file behind it — an offline network share, a folder moved away —
+/// the recorded spellings are compared instead of dropping the row.
+fn under(path: &Path, root: &Path) -> bool {
+    fn flat(value: &Path) -> String {
+        value
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    }
+    // The recorded spelling is compared first: it settles every ordinary row
+    // without touching the disk, and a list of a few thousand rows must not
+    // spend a syscall each.
+    let (text, base) = (flat(path), flat(root));
+    if text == base || text.starts_with(&format!("{base}/")) {
+        return true;
+    }
+    // Only the rows the text could not place are canonicalised: Windows reports
+    // one folder in more than one spelling (drive case, 8.3 names, a symlinked
+    // profile), and that is the case this second look exists for.
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        // The root itself is unreachable (an offline share, a drive that is not
+        // mounted): the library is a record of what was downloaded, and a
+        // network hiccup must not empty it. Only a path that cannot be placed
+        // while the root is fine is left out.
+        (_, Err(_)) => true,
+        (Err(_), Ok(_)) => false,
+    }
 }
 
 /// Whether any of the three visible names contains the (lowercased) word.
@@ -674,6 +731,56 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
     }
 }
 
+/// Stores lyrics on the row without touching the file; the tests use it, and a
+/// future tag import would too.
+#[cfg(test)]
+fn set_lyrics(id: i64, text: &str) -> Result<()> {
+    connect()?.execute(
+        "UPDATE tracks SET lyrics = ?1 WHERE id = ?2",
+        params![text, id],
+    )?;
+    Ok(())
+}
+
+/// The lyrics of one file, as they sit in its tag block.
+///
+/// Read on its own because the list leaves the text out: a library of a thousand
+/// songs would otherwise ship a few megabytes of words on every search keystroke.
+pub fn lyrics_of(id: i64) -> Result<Option<String>> {
+    let connection = connect()?;
+    let mut statement = connection.prepare("SELECT lyrics FROM tracks WHERE id = ?1")?;
+    let mut rows = statement.query_map(params![id], |row| row.get::<_, String>(0))?;
+    Ok(rows.next().transpose()?)
+}
+
+/// The stored report for a row, with the size and time it described.
+///
+/// Read on its own rather than through the list: the JSON is a kilobyte per row
+/// and nothing on the list screen looks at it.
+pub fn quality_of(id: i64) -> Result<Option<(String, u64, i64)>> {
+    let connection = connect()?;
+    let mut statement = connection.prepare(
+        "SELECT quality, quality_size, quality_mtime FROM tracks WHERE id = ?1",
+    )?;
+    let mut rows = statement.query_map(params![id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?.max(0) as u64,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    Ok(rows.next().transpose()?)
+}
+
+/// Stores a quality measurement on the row, with the file size it described.
+pub fn set_quality(id: i64, json: &str, size: u64, mtime: i64) -> Result<()> {
+    connect()?.execute(
+        "UPDATE tracks SET quality = ?1, quality_size = ?2, quality_mtime = ?3 WHERE id = ?4",
+        params![json, size as i64, mtime, id],
+    )?;
+    Ok(())
+}
+
 /// Drops rows whose file is gone, so the library never offers a dead path.
 pub fn prune() -> Result<usize> {
     let connection = connect()?;
@@ -809,6 +916,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         DB_OVERRIDE.set(dir.join("library.db")).ok();
+        // Rows recorded below live under this folder; the list is scoped to it.
+        let root = Path::new("/music");
 
         let first = LibraryTrack {
             track_id: "42".into(),
@@ -826,16 +935,16 @@ mod tests {
 
         // Recording the same path twice refreshes instead of duplicating.
         record(&first).unwrap();
-        assert_eq!(list("added", true, "").unwrap().len(), 1);
+        assert_eq!(list(root, "added", true, "").unwrap().len(), 1);
 
         // The dedupe lookup is what stops a re-download after a template change.
         let found = find_by_track_id("42").unwrap().expect("track id must be found");
         assert_eq!(found.title, "Song");
 
         // A search word narrows the list, and an unknown sort must not reach SQL.
-        assert_eq!(list("artist", false, "ban").unwrap().len(), 1);
-        assert!(list("artist", false, "nothing").unwrap().is_empty());
-        assert_eq!(list("added_at; DROP TABLE tracks", true, "").unwrap().len(), 1);
+        assert_eq!(list(root, "artist", false, "ban").unwrap().len(), 1);
+        assert!(list(root, "artist", false, "nothing").unwrap().is_empty());
+        assert_eq!(list(root, "added_at; DROP TABLE tracks", true, "").unwrap().len(), 1);
 
         // Case is folded for Cyrillic as well: a capitalised title must answer to
         // a lowercase query, which is where SQLite's own folding gives up.
@@ -847,9 +956,9 @@ mod tests {
             ..Default::default()
         };
         let cyrillic_id = record(&cyrillic).unwrap();
-        assert_eq!(list("added", true, "блэйд").unwrap().len(), 1);
-        assert_eq!(list("added", true, "исполн").unwrap().len(), 1);
-        assert!(list("added", true, "нет такого").unwrap().is_empty());
+        assert_eq!(list(root, "added", true, "блэйд").unwrap().len(), 1);
+        assert_eq!(list(root, "added", true, "исполн").unwrap().len(), 1);
+        assert!(list(root, "added", true, "нет такого").unwrap().is_empty());
         forget(cyrillic_id).unwrap();
 
         let edited = update_metadata(
@@ -863,10 +972,26 @@ mod tests {
         .expect("the row must exist");
         assert_eq!(edited.title, "Song (Remastered)");
 
+        // A quality measurement rides on the row and carries the size it saw, so
+        // a rewritten file can be told from an unchanged one.
+        set_quality(id, "{\"verdict\":\"ok\"}", 1234, 99).unwrap();
+        let (json, size, mtime) = quality_of(id).unwrap().expect("the row must exist");
+        assert_eq!(json, "{\"verdict\":\"ok\"}");
+        assert_eq!(size, 1234);
+        assert_eq!(mtime, 99);
+        // The list query leaves the lyrics behind: the player asks for them by id.
+        set_lyrics(id, "первые строки").unwrap();
+        let listed = list(root, "added", true, "").unwrap();
+        assert!(
+            listed.iter().all(|entry| entry.lyrics.is_empty()),
+            "the list must not carry the text of every song"
+        );
+        assert_eq!(lyrics_of(id).unwrap().as_deref(), Some("первые строки"));
+
         // Forgetting returns the record so the caller knows which file to delete.
         let gone = forget(id).unwrap().expect("the row must exist");
         assert_eq!(gone.path, "/music/Band/Record/Song.flac");
-        assert!(list("added", true, "").unwrap().is_empty());
+        assert!(list(root, "added", true, "").unwrap().is_empty());
 
         // A scan commits in batches, so more files than one batch must all land
         // in the index — across the middle commit and the final one.
@@ -882,7 +1007,23 @@ mod tests {
         let report = scan(&music).unwrap();
         assert_eq!(report.scanned, SCAN_BATCH + 1);
         assert_eq!(report.added, SCAN_BATCH + 1);
-        assert_eq!(list("added", true, "").unwrap().len(), SCAN_BATCH + 1);
+        assert_eq!(list(&music, "added", true, "").unwrap().len(), SCAN_BATCH + 1);
+        // The library shows the folder it was pointed at, not every file it ever
+        // indexed: a scan of a new folder must not resurrect the old one.
+        // A folder that exists but holds none of these rows: an unreachable root
+        // is a different case and must not empty the library.
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(list(&other, "added", true, "").unwrap().is_empty());
+        // The scope is a prefix, not an equality: a track in a subfolder of the
+        // library belongs to it.
+        assert_eq!(
+            list(music.parent().unwrap(), "added", true, "").unwrap().len(),
+            SCAN_BATCH + 1
+        );
+        // And going back to the folder that holds the rows shows them again: the
+        // fix hides rows, it does not delete them.
+        assert_eq!(list(&music, "added", true, "").unwrap().len(), SCAN_BATCH + 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

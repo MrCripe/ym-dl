@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createPortal } from "react-dom";
 import {
   api,
@@ -11,13 +12,29 @@ import {
 } from "../lib/api";
 import { useApp } from "../lib/store";
 import { useLang, useT } from "../lib/i18n";
-import { Badge, Button, Icon, IconButton, Progress, Segmented, Switch, TextField } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Icon,
+  IconButton,
+  Modal,
+  Progress,
+  Segmented,
+  Switch,
+  TextField,
+  useModalFocus,
+} from "../components/ui";
+import TrackMenu, { type MenuAction } from "../components/TrackMenu";
+import QualitySheet from "../components/QualitySheet";
+import MetadataSheet from "../components/MetadataSheet";
+import TrackDetails from "../components/TrackDetails";
+import { growFrom, rememberCoverFrom, takeCover } from "../lib/flip";
 
-/**
- * Covers are read from the file on demand and kept for the session: a list of a
- * few hundred rows would otherwise re-read the same tag block on every scroll.
- */
-const coverCache = new Map<number, string | null>();
+/// Pictures already fetched for the list, kept across visits to the screen: a
+/// list of a few hundred rows would otherwise re-read the same tag block on
+/// every scroll.
+const coversCache: Record<number, string> = {};
 
 /** Formats a duration for the list. */
 function clock(ms: number): string {
@@ -35,7 +52,19 @@ export default function Library() {
   const lang = useLang();
   const toast = useApp((state) => state.toast);
 
-  const [tracks, setTracks] = useState<LibraryTrack[]>([]);
+  // The last list lives in the store: the screen paints its rows from there at
+  // once, and the fresh answer replaces them when it arrives. Waiting for the
+  // round trip showed an empty library for a moment on every visit.
+  const tracks = useApp((state) => state.libraryTracks);
+  const setLibraryTracks = useApp((state) => state.setLibraryTracks);
+  // Covers arrive in one call for the whole list, and survive a remount of the
+  // screen: a revisit paints the pictures at once instead of refetching the
+  // batch and showing empty boxes for a moment.
+  const [covers, setCovers] = useState<Record<number, string>>(() => ({ ...coversCache }));
+  const setCoverOf = useCallback((id: number, cover: string) => {
+    coversCache[id] = cover;
+    setCovers((current) => ({ ...current, [id]: cover }));
+  }, []);
   // The view choice lives in the store: the shell remounts a page on every
   // switch to replay its entrance, and a sort or a search word that resets on
   // every visit is the same as not having one.
@@ -45,7 +74,7 @@ export default function Library() {
   const setSort = useApp((state) => state.setLibrarySort);
   const setDescending = useApp((state) => state.setLibraryDescending);
   const setFilter = useApp((state) => state.setLibraryFilter);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const upgradeJob = useApp((state) => state.upgrade);
   const startUpgradeAll = useApp((state) => state.upgradeAll);
   const stop = useApp((state) => state.stop);
@@ -59,6 +88,26 @@ export default function Library() {
   const dropMatch = useApp((state) => state.dropMatch);
   const queuedMatch = matchQueue[0] ?? null;
   const [busyId, setBusyId] = useState<number | null>(null);
+  // The row whose menu is open, and where it was opened.
+  const [menu, setMenu] = useState<{ track: LibraryTrack; x: number; y: number } | null>(null);
+  const [qualityOf, setQualityOf] = useState<LibraryTrack | null>(null);
+  // A bulk delete asks once for the whole selection, not once per file.
+  const [deletingMany, setDeletingMany] = useState(false);
+  // The explanation a file that was not downloaded here shows.
+  const [notice, setNotice] = useState<{ track: LibraryTrack; x: number; y: number } | null>(null);
+  const [deleting, setDeleting] = useState<LibraryTrack | null>(null);
+  const [details, setDetails] = useState<LibraryTrack | null>(null);
+  // Playback is read here so the list can mark the row that is playing: one
+  // source for the list, the bar and the queue.
+  const playingId = useApp((state) => state.playing?.id ?? null);
+  const playbackPaused = useApp((state) => state.paused);
+  const setPaused = useApp((state) => state.setPaused);
+  const [metadataOf, setMetadataOf] = useState<LibraryTrack | null>(null);
+  // Rows ticked with the checkbox. Kept in the store so a reload of the list
+  // does not silently drop the selection.
+  const picked = useApp((state) => state.picked);
+  const togglePicked = useApp((state) => state.togglePicked);
+  const clearPicked = useApp((state) => state.clearPicked);
   // Only the newest answer may touch the list: two queries in flight (a fast
   // one for "ba", a slow one for "ban") would otherwise finish out of order and
   // leave the rows of the older filter under the newer word.
@@ -69,13 +118,59 @@ export default function Library() {
     setLoading(true);
     try {
       const list = await api.libraryList(sort, descending, filter);
-      if (mine === sequence.current) setTracks(list);
+      if (mine === sequence.current) setLibraryTracks(list);
     } catch (error) {
       if (mine === sequence.current) toast(String((error as Error).message), "error");
     } finally {
       if (mine === sequence.current) setLoading(false);
     }
-  }, [sort, descending, filter, toast]);
+  }, [sort, descending, filter, toast, setLibraryTracks]);
+
+  // Covers arrive in small batches. One call for the whole list sent every
+  // picture in a single response: a few hundred FLAC rows turned that into tens
+  // of megabytes over the IPC bridge, the reply stalled, and the list ended up
+  // with no pictures at all. A bounded batch keeps each answer small and the
+  // rows fill in as they arrive.
+  useEffect(() => {
+    // The cache, not the state, decides what is missing: it is written the moment
+    // a batch lands, so this runs once per list instead of once per batch.
+    const missing = tracks
+      .filter((track) => coversCache[track.id] === undefined)
+      .map((track) => track.id);
+    if (!missing.length) return;
+    let alive = true;
+    void (async () => {
+      for (let start = 0; start < missing.length; start += 8) {
+        const group = missing.slice(start, start + 8);
+        // A batch that fails falls back to one call per row: that path always
+        // worked, and losing the whole list to one bad answer is worse than a
+        // few extra calls.
+        const found = await api
+          .libraryCovers(group)
+          .catch(async () => {
+            const single: Record<string, string> = {};
+            for (const id of group) {
+              const picture = await api.libraryCover(id).catch(() => null);
+              if (picture) single[String(id)] = picture;
+            }
+            return single;
+          });
+        if (!alive) return;
+        const next: Record<number, string> = {};
+        // A file with no picture is simply absent from the answer: the row shows
+        // its placeholder, and the empty string says so to the cache.
+        for (const id of group) next[id] = found[String(id)] ?? "";
+        setCovers((current) => {
+          const merged = { ...current, ...next };
+          Object.assign(coversCache, merged);
+          return merged;
+        });
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [tracks]);
 
   // A short delay so typing in the search box does not query on every keystroke.
   useEffect(() => {
@@ -101,7 +196,7 @@ export default function Library() {
       const report = await api.libraryScan();
       // A scan can give a new file the id of one it dropped, and a rewritten file
       // can carry a new picture: a kept cover would then be another track's.
-      coverCache.clear();
+      for (const id of Object.keys(coversCache)) delete coversCache[Number(id)];
       toast(
         t("lib.scanned", {
           scanned: report.scanned,
@@ -117,21 +212,60 @@ export default function Library() {
     }
   };
 
+  /// Shows the file in the system file manager, selected.
+  const reveal = async (track: LibraryTrack) => {
+    try {
+      await revealItemInDir(track.path);
+    } catch (error) {
+      // The plugin rejects with a string, not an Error: `error.message` would
+      // put "undefined" in the toast.
+      toast(String(error), "error");
+    }
+  };
+
   const remove = async (track: LibraryTrack) => {
     try {
       await api.libraryDelete(track.id);
-      coverCache.delete(track.id);
+      delete coversCache[track.id];
+      // A deleted row must not stay in the selection: the bar would keep
+      // counting a file that is no longer there.
+      if (picked.has(track.id)) togglePicked(track.id);
       toast(t("lib.deleted", { title: track.title }), "success");
-      setTracks((current) => current.filter((entry) => entry.id !== track.id));
+      setLibraryTracks(tracks.filter((entry) => entry.id !== track.id));
     } catch (error) {
       toast(String((error as Error).message), "error");
     }
   };
 
-  const upgrade = async (track: LibraryTrack) => {
-    // No id and no explicit "not on Yandex" mark: ask which track this is.
-    const settings = useApp.getState().settings;
-    if (!track.trackId && !track.yandexMissing && settings?.searchMissing) {
+  /// Deletes every picked file, one call each, then drops them from the list.
+  const removePicked = async () => {
+    const victims = tracks.filter((track) => picked.has(track.id));
+    setDeletingMany(false);
+    let gone = 0;
+    for (const track of victims) {
+      try {
+        await api.libraryDelete(track.id);
+        delete coversCache[track.id];
+        gone += 1;
+      } catch (error) {
+        toast(String((error as Error).message), "error");
+      }
+    }
+    clearPicked();
+    if (gone) toast(t("lib.deleted", { title: String(gone) }), "success");
+    await loadRef.current();
+  };
+
+  // `load` is recreated whenever the filter changes, and a row handler that
+  // follows it would re-render the whole list on every keystroke. The ref keeps
+  // the handler stable while still calling the newest load.
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  const upgrade = useCallback(async (track: LibraryTrack) => {
+    // No id and no explicit "not on Yandex" mark: ask which track this is. The
+    // same picker is on the track page and behind the row's warning mark.
+    if (!track.trackId && !track.yandexMissing) {
       setMatching(track);
       return;
     }
@@ -140,18 +274,136 @@ export default function Library() {
       const outcome: UpgradeOutcome = await api.libraryUpgrade(track.id);
       if (outcome.status === "upgraded") {
         // Re-downloaded at a better quality: the embedded picture may be a new one.
-        coverCache.delete(track.id);
+        delete coversCache[track.id];
+        setCovers((current) => {
+          const next = { ...current };
+          delete next[track.id];
+          return next;
+        });
         toast(t("lib.upgraded", { title: track.title, detail: outcome.detail }), "success");
       } else {
         toast(t("lib.alreadyBest", { detail: outcome.detail }), "info");
       }
-      await load();
+      await loadRef.current();
     } catch (error) {
       toast(String((error as Error).message), "error");
     } finally {
       setBusyId(null);
     }
-  };
+  }, [t, toast]);
+
+  // One handler per action, stable across renders: `LibraryRow` is memoised and
+  // a fresh closure per row would re-render the whole list on every keystroke.
+  const play = useCallback(
+    (track: LibraryTrack) => useApp.getState().setPlaying(track, tracks),
+    [tracks],
+  );
+  const pick = useCallback((track: LibraryTrack) => togglePicked(track.id), [togglePicked]);
+  const openMenu = useCallback(
+    (track: LibraryTrack, anchor: { x: number; y: number }) =>
+      setMenu({ track, x: anchor.x, y: anchor.y }),
+    [],
+  );
+  const runUpgrade = useCallback(
+    (track: LibraryTrack) => void upgrade(track),
+    // `upgrade` is recreated with the list it reads; keeping it as the dependency
+    // is what makes the row update when the job state does.
+    [upgrade],
+  );
+
+  /// Looks the words up and writes them into the file, for the menu item that
+  /// used to just open the editor.
+  const fetchLyrics = useCallback(
+    async (track: LibraryTrack) => {
+      try {
+        const found = await api.lookupLyrics(track.artist, track.title, track.album, track.durationMs);
+        if (!found) {
+          toast(t("lib.lyricsNothing"), "info");
+          return;
+        }
+        await api.libraryUpdate(track.id, { lyrics: found });
+        toast(t("lib.lyricsFound"), "success");
+        await loadRef.current();
+      } catch (error) {
+        toast(String((error as Error).message), "error");
+      }
+    },
+    [t, toast],
+  );
+
+  /// The actions the menu offers for one row. Everything the row used to do
+  /// with a button is here, plus the two panels that had no place in a list.
+  const rowActions = (track: LibraryTrack): MenuAction[] => [
+    {
+      id: "play",
+      label: t("menu.play"),
+      icon: "play_arrow",
+      onSelect: () => useApp.getState().setPlaying(track, tracks),
+    },
+    {
+      id: "queue",
+      label: t("menu.addToQueue"),
+      icon: "queue_music",
+      onSelect: () => {
+        // The store answers whether it actually queued anything: a track that is
+        // already in the queue is not a success to report.
+        if (useApp.getState().addToQueue(track)) {
+          toast(t("lib.queuedOne", { title: track.title }), "success");
+        } else {
+          toast(t("lib.alreadyQueued", { title: track.title }), "info");
+        }
+      },
+    },
+    {
+      id: "metadata",
+      label: t("menu.metadata"),
+      icon: "edit",
+      separated: true,
+      onSelect: () => setEditing(track),
+    },
+    {
+      id: "online",
+      label: t("menu.metadataOnline"),
+      icon: "auto_fix_high",
+      onSelect: () => setMetadataOf(track),
+    },
+    {
+      id: "lyrics",
+      label: t("menu.lyrics"),
+      icon: "subtitles",
+      onSelect: () => void fetchLyrics(track),
+    },
+    {
+      id: "quality",
+      label: t("menu.quality"),
+      icon: "verified",
+      separated: true,
+      onSelect: () => setQualityOf(track),
+    },
+    {
+      id: "upgrade",
+      label: t("lib.upgrade"),
+      icon: "system_update",
+      disabled: busyId === track.id || Boolean(upgradeJob?.running),
+      onSelect: () => void upgrade(track),
+    },
+    {
+      id: "reveal",
+      label: t("menu.reveal"),
+      icon: "folder_open",
+      separated: true,
+      onSelect: () => void reveal(track),
+    },
+    {
+      id: "delete",
+      label: t("lib.delete"),
+      icon: "delete",
+      danger: true,
+      // Deleting a file from disk is not undoable, so the menu asks first
+      // instead of deleting on the click that opened it.
+      onSelect: () => setDeleting(track),
+    },
+  ];
 
   return (
     <div className="page">
@@ -181,8 +433,70 @@ export default function Library() {
             <Button variant="tonal" size="compact" icon="search" onClick={() => void scan()}>
               {t("lib.scan")}
             </Button>
+            <Button
+              variant="tonal"
+              size="compact"
+              icon="folder_open"
+              onClick={() => void api.openDownloadDir().catch((error) => toast(String(error), "error"))}
+            >
+              {t("lib.openFolder")}
+            </Button>
           </div>
         </div>
+
+        {picked.size > 0 ? (
+          <div className="lib-picked-bar animate-in">
+            <span className="md-body-sm">
+              {t("lib.picked", { count: picked.size })}
+            </span>
+            <Button
+              variant="tonal"
+              size="compact"
+              icon="play_arrow"
+              onClick={() => {
+                const chosen = tracks.filter((track) => picked.has(track.id));
+                if (chosen.length) useApp.getState().setPlaying(chosen[0], chosen);
+                clearPicked();
+              }}
+            >
+              {t("lib.playPicked")}
+            </Button>
+            <Button
+              variant="danger-tonal"
+              size="compact"
+              icon="delete"
+              onClick={() => setDeletingMany(true)}
+            >
+              {t("lib.deletePicked")}
+            </Button>
+            <Button
+              variant="tonal"
+              size="compact"
+              icon="queue_music"
+              onClick={() => {
+                const queue = useApp.getState();
+                let added = 0;
+                for (const track of tracks.filter((entry) => picked.has(entry.id))) {
+                  if (queue.addToQueue(track)) added += 1;
+                }
+                toast(
+                  added ? t("lib.queued", { count: added }) : t("lib.alreadyQueuedAll"),
+                  added ? "success" : "info",
+                );
+                clearPicked();
+              }}
+            >
+              {t("lib.addPickedToQueue")}
+            </Button>
+            <Button
+              variant="text"
+              size="compact"
+              onClick={clearPicked}
+            >
+              {t("lib.clearPicked")}
+            </Button>
+          </div>
+        ) : null}
 
         {upgradeJob?.running ? (
           <div className="lib-upgrade animate-in">
@@ -236,6 +550,18 @@ export default function Library() {
         {loading && !tracks.length ? (
           <p className="lib-hint">{t("lib.loading")}</p>
         ) : tracks.length === 0 ? (
+          // An empty answer to a search word is not an empty library: telling the
+          // user to scan the folder when the folder is full is the wrong advice.
+          filter.trim() ? (
+            <div className="empty-state">
+              <Icon name="search" size={30} />
+              <div className="md-title">{t("lib.filterEmptyTitle")}</div>
+              <p className="md-body-sm muted">{t("lib.filterEmptyBody", { word: filter.trim() })}</p>
+              <Button variant="tonal" size="compact" onClick={() => setFilter("")}>
+                {t("lib.clearFilter")}
+              </Button>
+            </div>
+          ) : (
           <div className="empty-state">
             <Icon name="library_music" size={30} />
             <div className="md-title">{t("lib.emptyTitle")}</div>
@@ -244,6 +570,7 @@ export default function Library() {
               {t("lib.scan")}
             </Button>
           </div>
+          )
         ) : (
           <div className="library-list">
             {tracks.map((track) => (
@@ -251,10 +578,18 @@ export default function Library() {
                 key={track.id}
                 track={track}
                 busy={busyId === track.id || Boolean(upgradeJob?.running)}
-                onPlay={() => useApp.getState().setPlaying(track, tracks)}
-                onEdit={() => setEditing(track)}
-                onUpgrade={() => void upgrade(track)}
-                onDelete={() => void remove(track)}
+                picked={picked.has(track.id)}
+                playing={playingId === track.id}
+                paused={playbackPaused}
+                cover={covers[track.id]}
+                onPlay={play}
+                onPause={() => setPaused(!playbackPaused)}
+                onPick={pick}
+                onOpen={setDetails}
+                onMenu={openMenu}
+                onNotice={(track, anchor) => setNotice({ track, x: anchor.x, y: anchor.y })}
+                onUpgrade={runUpgrade}
+                onCover={setCoverOf}
               />
             ))}
           </div>
@@ -269,9 +604,136 @@ export default function Library() {
             if (matching) setMatching(null);
             else if (queuedMatch) dropMatch(queuedMatch.id);
           }}
+          onCloseAll={() => {
+            setMatching(null);
+            useApp.getState().closeAllMatches();
+          }}
           onDone={async () => {
             if (matching) setMatching(null);
             else if (queuedMatch) dropMatch(queuedMatch.id);
+            await load();
+          }}
+        />
+      ) : null}
+
+      {details ? (
+        <TrackDetails
+          track={details}
+          onClose={() => {
+            // Closing shrinks the picture back into the row it came from.
+            const from = takeCover();
+            const row = document.querySelector('[data-cover-id="' + details.id + '"] .lib-cover');
+            growFrom(row, from, 340);
+            setDetails(null);
+          }}
+          onPlay={play}
+          onEdit={(track) => setEditing(track)}
+          onMetadata={(track) => setMetadataOf(track)}
+          onMatch={(track) => setMatching(track)}
+          onMenu={openMenu}
+          onChanged={() => void load()}
+        />
+      ) : null}
+
+      {menu ? (
+        <TrackMenu
+          anchor={{ x: menu.x, y: menu.y }}
+          onClose={() => setMenu(null)}
+          actions={rowActions(menu.track)}
+        />
+      ) : null}
+
+      {notice ? (
+        <TrackMenu
+          anchor={{ x: notice.x, y: notice.y }}
+          note={t("lib.notYandex")}
+          onClose={() => setNotice(null)}
+          actions={[
+            {
+              id: "find",
+              label: t("lib.notYandexFind"),
+              icon: "search",
+              onSelect: () => setMatching(notice.track),
+            },
+            {
+              id: "none",
+              label: t("lib.notYandexNone"),
+              icon: "deselect",
+              onSelect: () => {
+                const id = notice.track.id;
+                void api.libraryMarkMissing(id).then(() => void load()).catch((error: Error) => {
+                  toast(String(error.message), "error");
+                });
+              },
+            },
+          ]}
+        />
+      ) : null}
+
+      {deletingMany ? (
+        <Modal label={t("lib.deletePicked")} onClose={() => setDeletingMany(false)}>
+          <div className="modal-head">
+            <span className="md-title">{t("lib.deletePicked")}</span>
+            <IconButton
+              icon="close"
+              label={t("lib.cancel")}
+              size="small"
+              onClick={() => setDeletingMany(false)}
+            />
+          </div>
+          <div className="modal-body">
+            <p className="lib-hint">{t("lib.deletePickedBody", { count: picked.size })}</p>
+          </div>
+          <div className="modal-foot">
+            <Button variant="text" onClick={() => setDeletingMany(false)}>
+              {t("lib.cancel")}
+            </Button>
+            <Button variant="danger-tonal" onClick={() => void removePicked()}>
+              {t("lib.deleteConfirm")}
+            </Button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {deleting ? (
+        <Modal label={t("lib.delete")} onClose={() => setDeleting(null)}>
+          <div className="modal-head">
+            <span className="md-title">{t("lib.delete")}</span>
+            <IconButton icon="close" label={t("lib.cancel")} size="small" onClick={() => setDeleting(null)} />
+          </div>
+          <div className="modal-body">
+            <p className="lib-hint">
+              {t("lib.deleteBody", { title: deleting.title || t("lib.untitled") })}
+            </p>
+          </div>
+          <div className="modal-foot">
+            <Button variant="text" onClick={() => setDeleting(null)}>
+              {t("lib.cancel")}
+            </Button>
+            <Button
+              variant="danger-tonal"
+              onClick={() => {
+                const victim = deleting;
+                setDeleting(null);
+                void remove(victim);
+              }}
+            >
+              {t("lib.deleteConfirm")}
+            </Button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {qualityOf ? (
+        <QualitySheet track={qualityOf} onClose={() => setQualityOf(null)} />
+      ) : null}
+
+      {metadataOf ? (
+        <MetadataSheet
+          track={metadataOf}
+          onClose={() => setMetadataOf(null)}
+          onApplied={async () => {
+            delete coversCache[metadataOf.id];
             await load();
           }}
         />
@@ -293,36 +755,22 @@ export default function Library() {
 }
 
 /** The track's cover; clicking it replaces the picture in the file. */
-function CoverButton({ track }: { track: LibraryTrack }) {
+function CoverButton({
+  track,
+  cover,
+  readOnly = false,
+  onChanged,
+}: {
+  track: LibraryTrack;
+  /// The picture as the list loaded it; empty string means "this file has none".
+  cover: string | undefined;
+  readOnly?: boolean;
+  /// Called with the new picture after the file was rewritten.
+  onChanged: (id: number, cover: string) => void;
+}) {
   const t = useT();
   const toast = useApp((state) => state.toast);
-  const [cover, setCover] = useState<string | null | undefined>(coverCache.get(track.id));
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    // The row object is new after every reload, and a scan or a re-download drops
-    // the cached picture: re-read it then instead of keeping the old one alive.
-    const cached = coverCache.get(track.id);
-    if (cached !== undefined) {
-      setCover(cached);
-      return;
-    }
-    let alive = true;
-    api
-      .libraryCover(track.id)
-      .then((value) => {
-        coverCache.set(track.id, value);
-        if (alive) setCover(value);
-      })
-      .catch(() => {
-        // Not cached: a failed read is not "this file has no cover". Caching it
-        // made one timeout hide the picture until the app restarted.
-        if (alive) setCover(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [track]);
 
   const pick = async () => {
     setBusy(true);
@@ -336,8 +784,7 @@ function CoverButton({ track }: { track: LibraryTrack }) {
       if (typeof picked !== "string") return;
       await api.librarySetCover(track.id, picked);
       const fresh = await api.libraryCover(track.id);
-      coverCache.set(track.id, fresh);
-      setCover(fresh);
+      onChanged(track.id, fresh ?? "");
       toast(t("lib.coverSaved"), "success");
     } catch (error) {
       toast(String((error as Error).message), "error");
@@ -350,10 +797,16 @@ function CoverButton({ track }: { track: LibraryTrack }) {
     <button
       type="button"
       className="lib-cover"
-      onClick={() => void pick()}
+      onClick={() => {
+        if (!readOnly) void pick();
+      }}
       disabled={busy}
-      aria-label={t("lib.changeCover")}
-      title={t("lib.changeCover")}
+      // The picture still opens the picker from the menu and the track page; on
+      // the playing row the click belongs to the player.
+      tabIndex={readOnly ? -1 : undefined}
+      aria-label={readOnly ? undefined : t("lib.changeCover")}
+      aria-hidden={readOnly || undefined}
+      title={readOnly ? undefined : t("lib.changeCover")}
     >
       {cover ? (
         // A 400px cover in a 44px slot: decoding off the main thread and skipping
@@ -366,10 +819,7 @@ function CoverButton({ track }: { track: LibraryTrack }) {
           loading="lazy"
           // A data URL can still fail to decode (a truncated picture, a file
           // rewritten under us). Falling back to the icon beats an empty box.
-          onError={() => {
-            coverCache.delete(track.id);
-            setCover(null);
-          }}
+          onError={() => onChanged(track.id, "")}
         />
       ) : (
         <Icon name="album" size={18} />
@@ -384,28 +834,102 @@ function CoverButton({ track }: { track: LibraryTrack }) {
 const LibraryRow = memo(function LibraryRow({
   track,
   busy,
+  picked,
+  playing,
+  paused,
+  cover,
   onPlay,
-  onEdit,
+  onPause,
+  onPick,
+  onOpen,
+  onMenu,
+  onNotice,
   onUpgrade,
-  onDelete,
+  onCover,
 }: {
   track: LibraryTrack;
   busy: boolean;
-  onPlay: () => void;
-  onEdit: () => void;
-  onUpgrade: () => void;
-  onDelete: () => void;
+  picked: boolean;
+  /// This row is the one in the player, which changes what a click on the name
+  /// and the cover does and how the row is drawn.
+  playing: boolean;
+  paused: boolean;
+  /// The picture the list loaded for this row; empty means the file has none.
+  cover: string | undefined;
+  // Every handler takes the row it acts on, so one function per action serves
+  // the whole list: a fresh closure per row defeats the memo above.
+  onPlay: (track: LibraryTrack) => void;
+  onPause: () => void;
+  onPick: (track: LibraryTrack) => void;
+  /// Opens the track page, which is what a click on the row does.
+  onOpen: (track: LibraryTrack) => void;
+  /// Opens the actions menu at the pointer.
+  onMenu: (track: LibraryTrack, anchor: { x: number; y: number }) => void;
+  /// Opens the explanation of a file that was not downloaded here.
+  onNotice: (track: LibraryTrack, anchor: { x: number; y: number }) => void;
+  /// Opens the now-playing view; only the row that is playing answers it.
+  onUpgrade: (track: LibraryTrack) => void;
+  /// Called after a cover was written into the file.
+  onCover: (id: number, cover: string) => void;
 }) {
   const t = useT();
   const lang = useLang();
-  const [confirming, setConfirming] = useState(false);
 
   return (
-    <div className="library-row">
-      <button type="button" className="lib-play" onClick={onPlay} aria-label={t("lib.play")}>
-        <Icon name="play_arrow" filled />
+    <div
+      className={
+        "library-row" +
+        (picked ? " picked" : "") +
+        (playing ? " playing" : "") +
+        (playing && paused ? " paused" : "")
+      }
+      // The row opens the track page; the checkbox strip, the play button and the
+      // action buttons each stop the click and do their own thing.
+      onClick={(event) => {
+        // The page grows its cover out of this row's picture.
+        rememberCoverFrom(event.currentTarget.querySelector(".lib-cover"));
+        onOpen(track);
+      }}
+      // A right click is the actions menu, the way it is in every file list. The
+      // webview's own menu (reload, save as) has nothing to do with a track.
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onMenu(track, { x: event.clientX, y: event.clientY });
+      }}
+    >
+      {/* The whole strip is the selection target, not the 20px box: a checkbox
+          you have to hit exactly is a checkbox nobody uses. */}
+      {/* The strip is a click target only: the checkbox inside is the control
+          the keyboard and a screen reader reach, and two of them would be two
+          stops on every row. */}
+      <span
+        className="lib-pick"
+        onClick={(event) => {
+          event.stopPropagation();
+          onPick(track);
+        }}
+      >
+        <Checkbox checked={picked} onChange={() => onPick(track)} label={t("lib.pick")} />
+      </span>
+      <button
+        type="button"
+        className="lib-play"
+        onClick={(event) => {
+          event.stopPropagation();
+          // The button is the transport for this row: on the track that is
+          // already playing it pauses instead of restarting.
+          if (playing) onPause();
+          else onPlay(track);
+        }}
+        aria-label={playing && !paused ? t("lib.pause") : t("lib.play")}
+      >
+        <Icon name={playing && !paused ? "pause" : "play_arrow"} filled />
       </button>
-      <CoverButton track={track} />
+      {/* The cover is a picture picker on every row, the playing one included:
+          the full-screen player opens from the bar, not from here. */}
+      <span data-cover-id={track.id} onClick={(event) => event.stopPropagation()}>
+        <CoverButton track={track} cover={cover} onChanged={onCover} />
+      </span>
 
       <div className="lib-names">
         <span className="lib-title">{track.title || t("lib.untitled")}</span>
@@ -415,6 +939,32 @@ const LibraryRow = memo(function LibraryRow({
             .join(" · ")}
         </span>
       </div>
+      {playing ? (
+        <span className="lib-equalizer" aria-hidden>
+          <i />
+          <i />
+          <i />
+        </span>
+      ) : null}
+
+      {/* A file with no catalogue id cannot be compared with anything, so it
+          says so and offers the lookup. The mark goes away once the user
+          answers "my track is not there". */}
+      {!track.trackId && !track.yandexMissing ? (
+        <button
+          type="button"
+          className="lib-notice"
+          aria-label={t("lib.notYandex")}
+          title={t("lib.notYandex")}
+          onClick={(event) => {
+            event.stopPropagation();
+            const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+            onNotice(track, { x: box.right, y: box.bottom + 6 });
+          }}
+        >
+          <Icon name="error" size={18} />
+        </button>
+      ) : null}
 
       <Badge tone="neutral">
         {/* A tag block without a codec would leave a bare pill. */}
@@ -423,56 +973,32 @@ const LibraryRow = memo(function LibraryRow({
       <span className="lib-duration">{clock(track.durationMs)}</span>
       <span className="lib-size">{formatSize(track.sizeBytes, lang)}</span>
 
-      <div className="lib-actions">
+      {/* The buttons act on the row, not on it: without this a click on one
+          opens the row menu as well. */}
+      <div className="lib-actions" onClick={(event) => event.stopPropagation()}>
         <IconButton
           icon="system_update"
           label={t("lib.upgrade")}
           size="small"
           disabled={busy}
-          onClick={onUpgrade}
+          onClick={() => onUpgrade(track)}
         />
-        <IconButton icon="edit" label={t("lib.edit")} size="small" onClick={onEdit} />
-        {confirming ? (
-          <>
-            <Button variant="danger-tonal" size="compact" onClick={onDelete}>
-              {t("lib.deleteConfirm")}
-            </Button>
-            <Button variant="text" size="compact" onClick={() => setConfirming(false)}>
-              {t("lib.cancel")}
-            </Button>
-          </>
-        ) : (
-          <IconButton
-            icon="delete"
-            label={t("lib.delete")}
-            size="small"
-            onClick={() => setConfirming(true)}
-          />
-        )}
+        {/* The same menu the right click opens: a right click is a shortcut, not
+            the only way in. Without this the row's actions are unreachable from
+            the keyboard and on a touch screen. */}
+        <IconButton
+          icon="more_vert"
+          label={t("details.more")}
+          size="small"
+          onClick={(event) => {
+            const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+            onMenu(track, { x: box.right, y: box.bottom + 6 });
+          }}
+        />
       </div>
     </div>
   );
 });
-
-/**
- * Puts focus inside the dialog on open and back where it was on close. Without
- * it the scrim's Escape handler never fires: it only hears keys while the focus
- * is inside the dialog.
- *
- * ponytail: no focus trap — Tab can still leave the dialog; add `inert` on the
- * background if the dialog pattern grows past these two.
- */
-function useModalFocus<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-
-  useLayoutEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    ref.current?.focus();
-    return () => previous?.focus();
-  }, []);
-
-  return ref;
-}
 
 /** Edits tags in the file and in the index, then closes. */
 function TagEditor({
@@ -488,8 +1014,9 @@ function TagEditor({
   const toast = useApp((state) => state.toast);
   const card = useModalFocus<HTMLDivElement>();
   const [saving, setSaving] = useState(false);
-  const [lyricsBusy, setLyricsBusy] = useState(false);
-  const [enriching, setEnriching] = useState(false);
+  // The list leaves the lyrics out and this editor writes the field back:
+  // saving before the text arrives would replace the lyrics with nothing.
+  const [lyricsLoaded, setLyricsLoaded] = useState(false);
 
   const [draft, setDraft] = useState({
     title: track.title,
@@ -510,6 +1037,25 @@ function TagEditor({
   // The draft as of the latest keystroke, for handlers that wait on the network.
   const draftRef = useRef(draft);
   draftRef.current = draft;
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .libraryLyrics(track.id)
+      .then((text) => {
+        if (!alive) return;
+        setDraft((current) => ({ ...current, lyrics: text }));
+        setLyricsLoaded(true);
+      })
+      .catch(() => {
+        // A failed read must not lock the editor: the field stays empty and the
+        // save proceeds, which is the behaviour before the lyrics were split out.
+        if (alive) setLyricsLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [track.id]);
 
   const save = async () => {
     setSaving(true);
@@ -543,79 +1089,6 @@ function TagEditor({
       toast(String((error as Error).message), "error");
     } finally {
       setSaving(false);
-    }
-  };
-
-  /** Fills the empty fields from MusicBrainz, Deezer and iTunes. */
-  const enrich = async () => {
-    setEnriching(true);
-    try {
-      const found = await api.suggestTags(draft.artist, draft.title);
-      // Only what is empty: a value the user typed is never replaced behind
-      // their back. The merge runs on the draft as it is NOW, not on the one
-      // captured when the button was pressed: the lookup takes seconds, and
-      // anything typed meanwhile would otherwise be silently undone.
-      const current = draftRef.current;
-      const pick = (was: string, next: string | null) => (was.trim() ? was : next ?? was);
-      const pickNumber = (was: string, next: number | null) =>
-        was.trim() !== "" || next === null ? was : String(next);
-      const next = {
-        ...current,
-        artist: pick(current.artist, found.artist),
-        album: pick(current.album, found.album),
-        albumArtist: pick(current.albumArtist, found.albumArtist),
-        genre: pick(current.genre, found.genre),
-        label: pick(current.label, found.label),
-        composer: pick(current.composer, found.composer),
-        isrc: pick(current.isrc, found.isrc),
-        year: pickNumber(current.year, found.year),
-        trackNumber: pickNumber(current.trackNumber, found.trackNumber),
-        discNumber: pickNumber(current.discNumber, found.discNumber),
-        explicit: current.explicit || found.explicit === true,
-      };
-      const changed = Object.keys(next).filter(
-        (key) => next[key as keyof typeof next] !== current[key as keyof typeof current],
-      ).length;
-      if (changed === 0) {
-        toast(t("lib.enrichNothing"), "info");
-        return;
-      }
-      setDraft(next);
-      toast(
-        t("lib.enrichDone", {
-          count: changed,
-          sources: found.sources.join(", ") || "—",
-        }),
-        "success",
-      );
-    } catch (error) {
-      toast(String((error as Error).message), "error");
-    } finally {
-      setEnriching(false);
-    }
-  };
-
-  /** Asks lrclib for the best text matching the tags in the editor. */
-  const findLyrics = async () => {
-    setLyricsBusy(true);
-    try {
-      const found = await api.lookupLyrics(
-        draft.artist,
-        draft.title,
-        draft.album,
-        track.durationMs,
-      );
-      if (!found) {
-        toast(t("lib.lyricsNothing"), "info");
-        return;
-      }
-      // Shown, not saved: the user reads it and can fix a line before saving.
-      setDraft((current) => ({ ...current, lyrics: found }));
-      toast(t("lib.lyricsFound"), "success");
-    } catch (error) {
-      toast(String((error as Error).message), "error");
-    } finally {
-      setLyricsBusy(false);
     }
   };
 
@@ -720,24 +1193,6 @@ function TagEditor({
           />
           <div className="row">
             <Button
-              variant="tonal"
-              size="compact"
-              icon="auto_fix_high"
-              disabled={enriching}
-              onClick={() => void enrich()}
-            >
-              {enriching ? t("lib.enriching") : t("lib.enrich")}
-            </Button>
-            <Button
-              variant="tonal"
-              size="compact"
-              icon="cloud_download"
-              disabled={lyricsBusy}
-              onClick={() => void findLyrics()}
-            >
-              {lyricsBusy ? t("lib.lyricsSearching") : t("lib.lyricsFind")}
-            </Button>
-            <Button
               variant="text"
               size="compact"
               icon="upload_file"
@@ -773,7 +1228,7 @@ function TagEditor({
           <Button variant="text" onClick={onClose}>
             {t("lib.cancel")}
           </Button>
-          <Button variant="filled" disabled={saving} onClick={() => void save()}>
+          <Button variant="filled" disabled={saving || !lyricsLoaded} onClick={() => void save()}>
             {saving ? t("lib.saving") : t("lib.save")}
           </Button>
         </div>
@@ -793,10 +1248,15 @@ function TagEditor({
 function TrackMatcher({
   track,
   onClose,
+  onCloseAll,
   onDone,
 }: {
   track: LibraryTrack;
+  /// Skips this one file; the next waiting file takes its place.
   onClose: () => void;
+  /// Closes the whole queue at once: a library of hand-added files otherwise
+  /// asks once per file, and the cross has to mean "stop asking".
+  onCloseAll: () => void;
   onDone: () => void;
 }) {
   const t = useT();
@@ -858,7 +1318,7 @@ function TrackMatcher({
       <div className="modal-card" ref={card} tabIndex={-1}>
         <div className="modal-head">
           <span className="md-title">{t("lib.matchTitle")}</span>
-          <IconButton icon="close" label={t("lib.cancel")} size="small" onClick={onClose} />
+          <IconButton icon="close" label={t("lib.closeAll")} size="small" onClick={onCloseAll} />
         </div>
         <div className="modal-body">
           <p className="lib-hint">

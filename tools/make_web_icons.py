@@ -85,13 +85,20 @@ def main() -> None:
     font.flavor = "woff2"
     font.save(OUT_FONT)
 
+    # The font is inlined into the stylesheet rather than fetched beside it: an
+    # 18 KB file is cheap to carry, and a webview that renders its first frame
+    # before the font arrives shows empty boxes instead of icons. Inlined, the
+    # glyphs are there on the first paint and can never flash.
+    import base64
+
+    encoded = base64.b64encode(OUT_FONT.read_bytes()).decode("ascii")
     OUT_CSS.write_text(
         "@font-face {\n"
         '  font-family: "Material Symbols Rounded";\n'
         "  font-style: normal;\n"
         "  font-weight: 100 700;\n"
         "  font-display: block;\n"
-        f'  src: url("../assets/icons.woff2") format("woff2");\n'
+        f'  src: url("data:font/woff2;base64,{encoded}") format("woff2");\n'
         "}\n\n"
         ".material-symbols-rounded {\n"
         '  font-family: "Material Symbols Rounded";\n'

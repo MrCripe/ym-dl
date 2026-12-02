@@ -52,11 +52,66 @@ type State = {
   playIndex: number;
   playNext: () => void;
   playPrev: () => void;
+  /// Whether a previous and a next track exist. One definition, so the bar and
+  /// the full-screen player never disagree about what the arrows can do.
+  canPrev: () => boolean;
+  canNext: () => boolean;
   /// Kept in the store so the player bar survives navigation without restarting.
   paused: boolean;
+  /// Whether the rest of the list plays in random order. The list itself is
+  /// never reordered, so switching this off restores the order it started in.
+  shuffle: boolean;
+  /// The random order picked for what plays next, consumed one track at a time.
+  shuffleOrder: LibraryTrack[];
+  /// What shuffle already played, so "previous" walks back the way it came.
+  shuffleHistory: LibraryTrack[];
+  toggleShuffle: () => void;
+  /// The full-screen now-playing view. Clicking the title or the cover of the
+  /// track that is playing opens it from anywhere the track is shown.
+  nowPlaying: boolean;
+  setNowPlaying: (open: boolean) => void;
+  /// Playback level, 0 to 1. Remembered between launches.
+  volume: number;
+  setVolume: (volume: number) => void;
+  /// Playback position and length, in seconds. In the store because the bar,
+  /// the full-screen player and the lyrics all read the same clock. Named apart
+  /// from `progress`, which is the download job.
+  playTime: number;
+  playLength: number;
+  setPlayTime: (seconds: number) => void;
+  setPlayLength: (seconds: number) => void;
+  /// Jumps to a moment, if the audio element is listening.
+  seekTo: (seconds: number) => void;
+  /// Whether the lyrics pane under the bar is open.
+  lyricsOpen: boolean;
+  toggleLyrics: () => void;
+  /// Tracks the user explicitly queued after the current one. Kept apart from
+  /// `playlist`, which is the list the current track was started from: mixing
+  /// the two made "add to queue" a no-op on anything already on screen.
+  playQueue: LibraryTrack[];
+  /// Appends a track to the playback queue. Returns false when it is already
+  /// there, so the caller can tell the user the truth instead of a false toast.
+  addToQueue: (track: LibraryTrack) => boolean;
+  /// Rows ticked in the library. Ids, not objects: the list is reloaded often.
+  picked: Set<number>;
+  togglePicked: (id: number) => void;
+  clearPicked: () => void;
+  /// Drops every waiting match dialog at once, not just the one on screen.
+  closeAllMatches: () => void;
   /// Bumped on every "play this" click. Clicking the row that is already in the
   /// bar leaves `playing` unchanged, so the bar needs a second signal to restart.
   playNonce: number;
+  /// Which way the last track change went: 1 for the next one, -1 for the
+  /// previous, 0 when a track was picked outright. The full-screen player slides
+  /// its content in from that side.
+  playStep: number;
+  /// The list starts over at the end instead of stopping.
+  repeat: boolean;
+  toggleRepeat: () => void;
+  /// The last list the library loaded, so opening the screen paints rows at once
+  /// and the fresh answer only replaces them.
+  libraryTracks: LibraryTrack[];
+  setLibraryTracks: (tracks: LibraryTrack[]) => void;
   /// How the library list is ordered and narrowed. Kept here because the shell
   /// remounts a page on every switch to replay its entrance animation.
   librarySort: LibrarySort;
@@ -115,6 +170,41 @@ type State = {
   dismissToast: (id: number) => void;
 };
 
+/// A random order of the given tracks.
+///
+/// Fisher-Yates on a copy: the caller's list is the playback order and must not
+/// be touched, or turning shuffle off could not restore it.
+function shuffled(tracks: LibraryTrack[]): LibraryTrack[] {
+  const order = [...tracks];
+  for (let index = order.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [order[index], order[swap]] = [order[swap], order[index]];
+  }
+  return order;
+}
+
+/// The level the last session ended on, so the bar does not jump at startup.
+function storedVolume(): number {
+  try {
+    const raw = window.localStorage.getItem("ymdl.volume");
+    const level = raw === null ? Number.NaN : Number(raw);
+    return Number.isFinite(level) ? Math.min(Math.max(level, 0), 1) : 0.8;
+  } catch {
+    return 0.8;
+  }
+}
+
+/// The last seek request, and who is listening for it. The audio element lives
+/// in the bar, so a slider in another component asks through here instead of
+/// reaching into it.
+const seekListeners = new Set<(seconds: number) => void>();
+
+/// Subscribes to seek requests; returns the unsubscribe.
+export function onSeek(listener: (seconds: number) => void): () => void {
+  seekListeners.add(listener);
+  return () => seekListeners.delete(listener);
+}
+
 let toastId = 0;
 let saveTimer = 0;
 /// The live event subscription, so `init` can replace it instead of stacking.
@@ -162,13 +252,26 @@ export const useApp = create<State>((set, get) => ({
   playlist: [],
   playIndex: -1,
   paused: false,
+  playTime: 0,
+  playLength: 0,
+  shuffle: false,
+  shuffleOrder: [],
+  shuffleHistory: [],
+  nowPlaying: false,
+  volume: storedVolume(),
+  lyricsOpen: false,
+  playQueue: [],
+  picked: new Set<number>(),
   playNonce: 0,
+  playStep: 0,
+  repeat: false,
   queue: [],
   history: [],
   historySummary: null,
   historyLoading: false,
   upgrade: null,
   matchQueue: [],
+  libraryTracks: [],
   librarySort: "added",
   libraryDescending: true,
   libraryFilter: "",
@@ -331,31 +434,186 @@ export const useApp = create<State>((set, get) => ({
       // list, and then the previous one is kept so "next" still works.
       const playlist = list ?? current.playlist;
       const playIndex = track ? playlist.findIndex((entry) => entry.id === track.id) : -1;
+      // A new list means a new random order: keeping the old one would walk
+      // tracks that are no longer on screen.
+      const restart = playlist !== current.playlist;
       return {
         playing: track,
         playlist,
         playIndex,
         paused: false,
+        // Stopping ends the session: a queue left over from it would start
+        // playing the moment the next track is picked.
+        ...(track ? {} : { playQueue: [], shuffleHistory: [], shuffleOrder: [] }),
         playNonce: current.playNonce + 1,
+        // A track picked outright starts the view at rest: only stepping
+        // through the list slides it.
+        playStep: 0,
+        shuffleOrder: current.shuffle
+          ? (restart || current.shuffleOrder.length === 0
+              ? shuffled(playlist.filter((entry) => entry.id !== track?.id))
+              : current.shuffleOrder.filter((entry) => entry.id !== track?.id))
+          : [],
+        shuffleHistory: restart ? [] : current.shuffleHistory,
       };
     });
   },
 
   playNext: () => {
-    const { playlist, playIndex } = get();
-    const next = playlist[playIndex + 1];
+    const { playlist, playIndex, playQueue, playing, shuffle, shuffleOrder, shuffleHistory } = get();
+    // A queued track comes before the rest of the list: that is what "add to
+    // queue" promised the user.
+    if (playQueue.length) {
+      const [next, ...rest] = playQueue;
+      // The queue plays over the list, it does not replace it: recomputing the
+      // position against a list the queued track may not be in would lose it.
+      set({
+        playQueue: rest,
+        playing: next,
+        paused: false,
+        playNonce: get().playNonce + 1,
+        playStep: 1,
+      });
+      return;
+    }
+    if (shuffle) {
+      // An exhausted order starts over instead of dropping into the linear one:
+      // mixing the two modes plays the neighbour of a track the random walk
+      // never reached.
+      const order = shuffleOrder.length
+        ? shuffleOrder
+        : shuffled(playlist.filter((entry) => entry.id !== playing?.id));
+      if (!order.length) return;
+      const [next, ...rest] = order;
+      // The current track goes on the history stack first, so "previous" can
+      // walk the same random path backwards.
+      set({
+        shuffleOrder: rest,
+        shuffleHistory: playing ? [...shuffleHistory, playing] : shuffleHistory,
+      });
+      get().setPlaying(next, playlist);
+      set({ playStep: 1 });
+      return;
+    }
+    // With repeat on, the end of the list wraps around instead of stopping.
+    const next = playlist[playIndex + 1] ?? (get().repeat ? playlist[0] : undefined);
     // The end of the list is not an error: playback simply stops there.
-    if (next) get().setPlaying(next, playlist);
+    if (next) {
+      get().setPlaying(next, playlist);
+      set({ playStep: 1 });
+    }
   },
 
   playPrev: () => {
-    const { playlist, playIndex } = get();
+    const { playlist, playIndex, playing, shuffle, shuffleHistory, shuffleOrder } = get();
+    if (shuffle && shuffleHistory.length) {
+      const previous = shuffleHistory[shuffleHistory.length - 1];
+      set({
+        shuffleHistory: shuffleHistory.slice(0, -1),
+        // The track being left goes back to the front of the random order, so
+        // "next" returns to it instead of skipping it.
+        shuffleOrder: playing ? [playing, ...shuffleOrder] : shuffleOrder,
+      });
+      get().setPlaying(previous, playlist);
+      set({ playStep: -1 });
+      return;
+    }
+    if (shuffle) {
+      // Nothing was played yet in this random walk: there is no "back" to take.
+      return;
+    }
     const previous = playlist[playIndex - 1];
-    if (previous) get().setPlaying(previous, playlist);
+    if (previous) {
+      get().setPlaying(previous, playlist);
+      set({ playStep: -1 });
+    }
   },
+
+  toggleShuffle: () => {
+    const { shuffle, playlist, playing } = get();
+    if (shuffle) {
+      // Off restores the order the list was started in: `playlist` was never
+      // touched, so dropping the random order is all it takes.
+      set({ shuffle: false, shuffleOrder: [], shuffleHistory: [] });
+      return;
+    }
+    set({
+      shuffle: true,
+      shuffleOrder: shuffled(playlist.filter((entry) => entry.id !== playing?.id)),
+      shuffleHistory: [],
+    });
+  },
+
+  toggleRepeat: () => set((current) => ({ repeat: !current.repeat })),
+
+  setNowPlaying: (nowPlaying) => set({ nowPlaying }),
 
   setPaused: (paused) => set({ paused }),
 
+  setPlayTime: (playTime) => set({ playTime }),
+  setPlayLength: (playLength) => set({ playLength }),
+
+  seekTo: (seconds) => {
+    // The element owns the playhead; the store only carries the request.
+    seekListeners.forEach((listener) => listener(seconds));
+  },
+
+  canPrev: () => {
+    const { playIndex, playQueue, shuffle, shuffleHistory } = get();
+    if (playQueue.length) return true;
+    if (shuffle) return shuffleHistory.length > 0;
+    return playIndex > 0;
+  },
+
+  canNext: () => {
+    const { playlist, playIndex, playQueue, shuffle, shuffleOrder } = get();
+    if (playQueue.length) return true;
+    if (shuffle) return shuffleOrder.length > 0;
+    return playIndex >= 0 && playIndex + 1 < playlist.length;
+  },
+
+  setVolume: (volume) => {
+    const level = Math.min(Math.max(volume, 0), 1);
+    set({ volume: level });
+    try {
+      window.localStorage.setItem("ymdl.volume", String(level));
+    } catch {
+      // A blocked storage is not a reason to lose the volume for this session.
+    }
+  },
+
+  toggleLyrics: () => set((current) => ({ lyricsOpen: !current.lyricsOpen })),
+
+  addToQueue: (track) => {
+    const state = get();
+    // The same file twice in a row is a mistake, not a request.
+    if (state.playQueue.some((entry) => entry.id === track.id)) {
+      return false;
+    }
+    if (state.playing?.id === track.id) {
+      return false;
+    }
+    set({ playQueue: [...state.playQueue, track] });
+    return true;
+  },
+
+  togglePicked: (id) => {
+    set((current) => {
+      const picked = new Set(current.picked);
+      if (picked.has(id)) {
+        picked.delete(id);
+      } else {
+        picked.add(id);
+      }
+      return { picked };
+    });
+  },
+
+  clearPicked: () => set({ picked: new Set<number>() }),
+
+  closeAllMatches: () => set({ matchQueue: [] }),
+
+  setLibraryTracks: (libraryTracks) => set({ libraryTracks }),
   setLibrarySort: (librarySort) => set({ librarySort }),
   setLibraryDescending: (libraryDescending) => set({ libraryDescending }),
   setLibraryFilter: (libraryFilter) => set({ libraryFilter }),

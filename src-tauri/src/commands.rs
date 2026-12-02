@@ -550,6 +550,32 @@ pub async fn probe_lossless(state: State<'_, AppState>) -> Result<AccountInfo, S
 }
 
 #[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// The cache decides whether a measurement is reused, and a wrong answer here
+    /// shows a stale verdict on a file that was rewritten. Five cases, one test:
+    /// they are the same decision seen from five sides.
+    #[test]
+    fn a_cached_measurement_is_reused_only_for_the_same_file() {
+        let report = crate::quality::QualityReport {
+            verdict: "ok".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&report).unwrap();
+        let stored = || Some((json.clone(), 100u64, 7i64));
+        assert!(cached_report(stored(), 100, 7, false).is_some(), "same file");
+        assert!(cached_report(stored(), 101, 7, false).is_none(), "size changed");
+        assert!(cached_report(stored(), 100, 8, false).is_none(), "mtime changed");
+        assert!(cached_report(stored(), 100, 7, true).is_none(), "refresh");
+        assert!(cached_report(None, 100, 7, false).is_none(), "nothing stored");
+        // A value written by an older build may not parse: that is a cache miss,
+        // not an error the user should see.
+        assert!(cached_report(Some(("not json".into(), 100, 7)), 100, 7, false).is_none());
+    }
+}
+
+#[cfg(test)]
 mod login_tests {
     use super::*;
 
@@ -579,14 +605,17 @@ mod login_tests {
 /// Everything already downloaded, ordered and optionally filtered.
 #[tauri::command]
 pub async fn library_list(
+    state: State<'_, AppState>,
     sort: String,
     descending: bool,
     filter: String,
 ) -> Result<Vec<crate::library::LibraryTrack>, String> {
     // Async so the work leaves the window thread: a synchronous command runs
     // inside the IPC handler, and opening SQLite there stalls the interface.
+    let root = state.settings().target_dir();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::library::list(&sort, descending, &filter).map_err(|error| format!("{error:#}"))
+        crate::library::list(&root, &sort, descending, &filter)
+            .map_err(|error| format!("{error:#}"))
     })
     .await
     .map_err(|error| format!("{error}"))?
@@ -846,6 +875,139 @@ pub async fn library_upgrade(
     outcome
 }
 
+/// Measures one file and caches the answer in its row.
+///
+/// The measurement decodes the whole file, so it runs off the window thread and
+/// only when asked: a library of a thousand tracks must not spend a minute
+/// decoding itself at startup. A cached answer is reused until the file changes
+/// size, which is what a re-download or a tag rewrite does.
+#[tauri::command]
+pub async fn library_quality(
+    id: i64,
+    refresh: bool,
+) -> Result<crate::quality::QualityReport, String> {
+    // One blocking closure for the whole read side: the row, the stat and the
+    // stored answer share a connection, and none of it belongs on the async
+    // pool, where a stalled network share would hold up other commands.
+    let (target, size, mtime, cached) = tauri::async_runtime::spawn_blocking(move || {
+        let entry = crate::library::get(id)?;
+        let path = entry.as_ref().map(|entry| std::path::PathBuf::from(&entry.path));
+        let meta = path.as_ref().and_then(|path| std::fs::metadata(path).ok());
+        let size = meta.as_ref().map(|meta| meta.len()).unwrap_or(0);
+        let mtime = meta
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|span| span.as_secs() as i64)
+            .unwrap_or(0);
+        let cached = crate::library::quality_of(id)?;
+        anyhow::Ok((path, size, mtime, cached))
+    })
+    .await
+    .map_err(|error| format!("{error}"))?
+    .map_err(|error| format!("{error:#}"))?;
+    let target = target.ok_or_else(|| "запись не найдена".to_string())?;
+    if let Some(report) = cached_report(cached, size, mtime, refresh) {
+        return Ok(report);
+    }
+    let report = tauri::async_runtime::spawn_blocking(move || crate::quality::analyze(&target))
+        .await
+        .map_err(|error| format!("{error}"))?
+        .map_err(|error| format!("{error:#}"))?;
+    let json = serde_json::to_string(&report).map_err(|error| format!("{error}"))?;
+    tauri::async_runtime::spawn_blocking(move || crate::library::set_quality(id, &json, size, mtime))
+        .await
+        .map_err(|error| format!("{error}"))?
+        .map_err(|error| format!("{error:#}"))?;
+    Ok(report)
+}
+
+/// The lyrics of one file, fetched when the player opens it.
+#[tauri::command]
+pub async fn library_lyrics(id: i64) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::library::lyrics_of(id))
+        .await
+        .map_err(|error| format!("{error}"))?
+        .map_err(|error| format!("{error:#}"))
+        .map(|value| value.unwrap_or_default())
+}
+/// The cached report, if it still describes this file.
+///
+/// A measurement is reused only while the file it described is the same file:
+/// a changed size or a changed modification time means the tags or the audio
+/// were rewritten and the old verdict no longer applies. `refresh` skips the
+/// cache outright, and an unreadable stored value counts as no cache at all.
+fn cached_report(
+    stored: Option<(String, u64, i64)>,
+    size: u64,
+    mtime: i64,
+    refresh: bool,
+) -> Option<crate::quality::QualityReport> {
+    if refresh {
+        return None;
+    }
+    let (json, cached_size, cached_mtime) = stored?;
+    if json.is_empty() || cached_size != size || cached_mtime != mtime {
+        return None;
+    }
+    serde_json::from_str(&json).ok()
+}
+/// What the catalogues would change about a file, without touching it.
+///
+/// The catalogue answers the three names a listener reads and the free
+/// catalogues fill in the credits; the result is a list of differences the user
+/// confirms before anything is written. Nothing here writes a tag: the sheet
+/// hands the confirmed patch back to the same command the tag editor uses.
+#[tauri::command]
+pub async fn track_metadata_preview(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<crate::metadata::MetadataProposal, String> {
+    let entry = tauri::async_runtime::spawn_blocking(move || crate::library::get(id))
+        .await
+        .map_err(|error| format!("{error}"))?
+        .map_err(|error| format!("{error:#}"))?
+        .ok_or_else(|| "запись не найдена".to_string())?;
+    let query = format!("{} {}", entry.artist.trim(), entry.title.trim());
+    let query = query.trim().to_string();
+    // The catalogue is one source among several, not a precondition: without a
+    // token, or with the service unreachable, the free catalogues still answer
+    // and the sheet still has something to offer.
+    let mut failure = String::new();
+    let tracks = match state.client() {
+        Ok(client) => {
+            // Covers are not needed here: the sheet shows names and numbers, and
+            // every fetched cover is another request nobody asked for.
+            match client.search(&query, 8, 0).await {
+                Ok(results) => results.tracks,
+                Err(error) => {
+                    // A refused token must not read as "the track is not there":
+                    // the sheet says which source failed and why.
+                    failure = format!("каталог Яндекса не ответил: {error:#}");
+                    Vec::new()
+                }
+            }
+        }
+        Err(error) => {
+            failure = format!("каталог Яндекса недоступен: {error:#}");
+            Vec::new()
+        }
+    };
+    let candidate = crate::metadata::best_candidate(&entry, &tracks);
+    let external = crate::metadata::suggest(state.external(), &entry.artist, &entry.title).await;
+    let mut proposal = crate::metadata::propose(&entry, candidate.as_ref(), &external);
+    if proposal.diffs.is_empty() {
+        proposal.note = if !failure.is_empty() {
+            failure
+        } else if tracks.is_empty() && external.filled() == 0 {
+            "ни каталог, ни внешние источники ничего не нашли".into()
+        } else {
+            "теги уже совпадают с найденным".into()
+        };
+    }
+    proposal.candidates = tracks;
+    Ok(proposal)
+}
 /// Re-downloads every library track at the best quality the account is offered.
 ///
 /// Runs as a job: it takes the same `running` flag and control slot a download
@@ -857,8 +1019,9 @@ pub async fn library_upgrade_all(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let client = state.client().map_err(|error| format!("{error:#}"))?;
-    let entries = tauri::async_runtime::spawn_blocking(|| {
-        crate::library::list("added", false, "")
+    let root = state.settings().target_dir();
+    let entries = tauri::async_runtime::spawn_blocking(move || {
+        crate::library::list(&root, "added", false, "")
     })
     .await
     .map_err(|error| format!("{error}"))?
@@ -902,6 +1065,33 @@ pub async fn library_cover(id: i64) -> Result<Option<String>, String> {
         .map_err(|error| format!("{error}"))?
 }
 
+/// Covers for many rows at once.
+///
+/// One IPC call for the whole batch: the per-row design sent one request per
+/// visible track, and a slow answer left the row on a placeholder. The database
+/// is still opened per row inside `cover_of`, which is why this runs on the
+/// blocking pool.
+#[tauri::command]
+pub async fn library_covers(
+    ids: Vec<i64>,
+) -> Result<std::collections::HashMap<i64, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut found = std::collections::HashMap::new();
+        for id in ids {
+            match cover_of(id) {
+                Ok(Some(cover)) => {
+                    found.insert(id, cover);
+                }
+                // A file without a picture, or one that vanished between the
+                // list and this call: the row shows its placeholder.
+                _ => continue,
+            }
+        }
+        found
+    })
+    .await
+    .map_err(|error| format!("{error}"))
+}
 /// Covers already read in this run, keyed by path with the file's size and
 /// modification time.
 ///
@@ -918,7 +1108,9 @@ fn cover_key(path: &std::path::Path) -> Option<String> {
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|span| span.as_secs() as i64)
+        // Nanoseconds, not seconds: a file rewritten inside the same second with
+        // the same size would otherwise be measured as the old one.
+        .map(|span| span.as_nanos() as i64)
         .unwrap_or(0);
     Some(format!("{}|{}|{modified}", path.display(), meta.len()))
 }
