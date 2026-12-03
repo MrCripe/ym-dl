@@ -114,9 +114,7 @@ export default function Library() {
   /// True once the pointer crossed into another row. That click lands on the row
   /// the gesture ended over, and it is not a decision about that row.
   const dragged = useRef(false);
-  /// Rows this run has already painted. Coming back over one of them takes it
-  /// away again: a sweep selects, a sweep back across the same rows clears them.
-  const touched = useRef(new Set<number>());
+
   /// The bulk pass in flight: which one, and how far it got.
   const [bulk, setBulk] = useState<{ kind: "meta" | "lyrics"; done: number; total: number } | null>(
     null,
@@ -344,7 +342,6 @@ export default function Library() {
       const value = !useApp.getState().picked.has(track.id);
       drag.current = value;
       dragged.current = false;
-      touched.current = new Set([track.id]);
       press.current = { id: track.id, at: Date.now() };
       setPicked(track.id, value);
     },
@@ -355,14 +352,8 @@ export default function Library() {
       const value = drag.current;
       if (value === null) return;
       dragged.current = true;
-      // A row the run already painted flips back: sweeping right selects, and
-      // sweeping back over the same rows takes the marks off again.
-      if (touched.current.has(track.id)) {
-        touched.current.delete(track.id);
-        setPicked(track.id, !value);
-        return;
-      }
-      touched.current.add(track.id);
+      // The value the run started with, every time: passing back over a row keeps
+      // it as it is instead of flipping it back and forth.
       setPicked(track.id, value);
     },
     [setPicked],
@@ -372,7 +363,6 @@ export default function Library() {
   useEffect(() => {
     const release = () => {
       drag.current = null;
-      touched.current = new Set();
       // The click of this gesture lands before any timer, so the flag is still
       // set while the handlers look at it and cleared right after.
       window.setTimeout(() => {
