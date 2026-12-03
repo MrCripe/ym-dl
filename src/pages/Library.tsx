@@ -107,6 +107,9 @@ export default function Library() {
   // one for "ba", a slow one for "ban") would otherwise finish out of order and
   // leave the rows of the older filter under the newer word.
   const sequence = useRef(0);
+  // The startup scan finishes after the list was read; this counter is what
+  // makes the open screen read it again.
+  const revision = useApp((state) => state.libraryRevision);
 
   const load = useCallback(async () => {
     const mine = ++sequence.current;
@@ -119,7 +122,7 @@ export default function Library() {
     } finally {
       if (mine === sequence.current) setLoading(false);
     }
-  }, [sort, descending, filter, toast, setLibraryTracks]);
+  }, [sort, descending, filter, toast, setLibraryTracks, revision]);
 
   // Covers arrive in small batches. One call for the whole list sent every
   // picture in a single response: a few hundred FLAC rows turned that into tens

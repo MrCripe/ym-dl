@@ -240,6 +240,7 @@ export default function SettingsPage() {
           />
           <Row
             name={t("set.subUntil")}
+            desc={t("set.subUntilDesc")}
             control={
               <Badge tone={expiry ? "primary" : "neutral"}>{expiry || t("set.subNoData")}</Badge>
             }

@@ -110,6 +110,9 @@ type State = {
   /// and the fresh answer only replaces them.
   libraryTracks: LibraryTrack[];
   setLibraryTracks: (tracks: LibraryTrack[]) => void;
+  /// Bumped after the startup scan, so an already open list reloads instead of
+  /// showing what the folder held a moment ago.
+  libraryRevision: number;
   /// How the library list is ordered and narrowed. Kept here because the shell
   /// remounts a page on every switch to replay its entrance animation.
   librarySort: LibrarySort;
@@ -208,6 +211,8 @@ let unsubscribe: UnlistenFn | null = null;
 let initGeneration = 0;
 /// Order of settings writes: two overlapping saves must not land out of order.
 let saveSequence = 0;
+/// The startup scan runs once per launch, however many times init is called.
+let scanStarted = false;
 
 /**
  * Translation for code that runs outside a component.
@@ -265,6 +270,7 @@ export const useApp = create<State>((set, get) => ({
   historyLoading: false,
   upgrade: null,
   libraryTracks: [],
+  libraryRevision: 0,
   librarySort: "added",
   libraryDescending: true,
   libraryFilter: "",
@@ -409,6 +415,21 @@ export const useApp = create<State>((set, get) => ({
       .environment()
       .then((env) => set({ portable: env.portable }))
       .catch(() => undefined);
+
+    // The index is rebuilt from the folder on every start: files appear and
+    // disappear outside the app — a download finished in the browser, a folder
+    // moved by hand — and a list that disagrees with the disk is worse than a
+    // slow start. Silent on purpose: a toast on every launch is noise, and the
+    // numbers are one click away in the library header.
+    // Once per launch: init runs twice under StrictMode, and a second walk of the
+    // folder would race the first.
+    if (!scanStarted) {
+      scanStarted = true;
+      api
+        .libraryScan()
+        .then(() => set((current) => ({ libraryRevision: current.libraryRevision + 1 })))
+        .catch(() => undefined);
+    }
 
     if (settings.checkUpdates) {
       findUpdate()
