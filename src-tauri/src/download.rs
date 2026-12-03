@@ -699,14 +699,12 @@ pub async fn upgrade_track(
         anyhow::bail!("файл не найден: {}", old_path.display());
     }
 
-    // The stream the account is asked for follows the same scale a download
-    // uses. Asking for "lossless" while the user picked AAC 64 filled the
-    // library with FLAC they did not ask for.
-    let wanted = match settings.quality {
-        0 => "lq",
-        1 => "nq",
-        _ => "lossless",
-    };
+    // This pass exists to make one file better, so it always asks for the best
+    // stream the account has. Following the download scale here meant a user on
+    // AAC 192 was handed another AAC 192 and told the file was already the best
+    // there is: the button did nothing. What is kept on disk still follows the
+    // scale - MP3 320 encodes at the end, FLAC extracts.
+    let wanted = "lossless";
 
     // Already at the target: nothing to fetch. A lossless file beats every
     // entry on the scale, and an MP3 320 file would otherwise look worse than
