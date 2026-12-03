@@ -108,12 +108,15 @@ export default function Library() {
   /// is decided by the first row: pressing an empty box selects, pressing a
   /// filled one clears the whole run.
   const drag = useRef<boolean | null>(null);
-  /// The row the run started on. It is applied by its own click, not by the
-  /// pointer moving over it, or the toggle would be counted twice.
-  const dragFrom = useRef<number | null>(null);
-  /// A run ends with a click on whatever row the pointer was released over. That
-  /// click is not a decision about that row, so it is swallowed once.
-  const swallowClick = useRef(false);
+  /// The press that just set a row. The click that follows it belongs to the
+  /// same gesture, so it must not toggle the row back.
+  const press = useRef<{ id: number; at: number } | null>(null);
+  /// True once the pointer crossed into another row. That click lands on the row
+  /// the gesture ended over, and it is not a decision about that row.
+  const dragged = useRef(false);
+  /// Rows this run has already painted. Coming back over one of them takes it
+  /// away again: a sweep selects, a sweep back across the same rows clears them.
+  const touched = useRef(new Set<number>());
   /// The bulk pass in flight: which one, and how far it got.
   const [bulk, setBulk] = useState<{ kind: "meta" | "lyrics"; done: number; total: number } | null>(
     null,
@@ -312,51 +315,75 @@ export default function Library() {
     (track: LibraryTrack) => useApp.getState().setPlaying(track, tracks),
     [tracks],
   );
-  const pick = useCallback((track: LibraryTrack) => togglePicked(track.id), [togglePicked]);
-
-  /// Pressing the selection strip arms a run; moving over other rows extends it.
-  ///
-  /// The pressed row itself is left to its own click: setting it here as well
-  /// would toggle it right back.
-  const pickStart = useCallback((track: LibraryTrack) => {
-    drag.current = !useApp.getState().picked.has(track.id);
-    dragFrom.current = track.id;
-  }, []);
-  const pickEnter = useCallback(
+  /// A click on the checkbox: the keyboard's way in, and the mouse's when the
+  /// press already set this row.
+  const pick = useCallback(
     (track: LibraryTrack) => {
-      if (drag.current === null || track.id === dragFrom.current) return;
-      swallowClick.current = true;
-      setPicked(track.id, drag.current);
+      // A drag ended here: that click belongs to the gesture, not to this row.
+      if (dragged.current) return;
+      const recent = press.current;
+      // The click of the press that just set this row: applying it again would
+      // undo the gesture. The window is a safety net for a press whose click
+      // never arrives (a release outside the window).
+      if (recent && recent.id === track.id && Date.now() - recent.at < 700) {
+        press.current = null;
+        return;
+      }
+      togglePicked(track.id);
+    },
+    [togglePicked],
+  );
+
+  /// Pressing the selection strip sets that row at once and arms a run.
+  ///
+  /// Setting it here rather than on the click is what makes the row under the
+  /// cursor follow the gesture: a press that turns into a drag would otherwise
+  /// leave the first row untouched until the button came back up.
+  const pickStart = useCallback(
+    (track: LibraryTrack) => {
+      const value = !useApp.getState().picked.has(track.id);
+      drag.current = value;
+      dragged.current = false;
+      touched.current = new Set([track.id]);
+      press.current = { id: track.id, at: Date.now() };
+      setPicked(track.id, value);
     },
     [setPicked],
   );
-  /// Answers "yes" exactly once, to the click that ends a drag.
-  const swallowEndClick = useCallback(() => {
-    if (!swallowClick.current) return false;
-    swallowClick.current = false;
-    return true;
-  }, []);
+  const pickEnter = useCallback(
+    (track: LibraryTrack) => {
+      const value = drag.current;
+      if (value === null) return;
+      dragged.current = true;
+      // A row the run already painted flips back: sweeping right selects, and
+      // sweeping back over the same rows takes the marks off again.
+      if (touched.current.has(track.id)) {
+        touched.current.delete(track.id);
+        setPicked(track.id, !value);
+        return;
+      }
+      touched.current.add(track.id);
+      setPicked(track.id, value);
+    },
+    [setPicked],
+  );
 
   // A run ends wherever the button is released, including outside the list.
   useEffect(() => {
     const release = () => {
       drag.current = null;
-      dragFrom.current = null;
-    };
-    // A drag that ended over empty space leaves the flag armed, and the next
-    // click anywhere would be swallowed for no reason. The click of a gesture
-    // always lands before the press of the following one, so clearing it here
-    // costs nothing.
-    const rearm = () => {
-      swallowClick.current = false;
+      touched.current = new Set();
+      // The click of this gesture lands before any timer, so the flag is still
+      // set while the handlers look at it and cleared right after.
+      window.setTimeout(() => {
+        dragged.current = false;
+      }, 0);
     };
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
-    window.addEventListener("pointerdown", rearm);
     return () => {
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
-      window.removeEventListener("pointerdown", rearm);
     };
   }, []);
 
@@ -744,7 +771,7 @@ export default function Library() {
                 onPick={pick}
                 onPickStart={pickStart}
                 onPickEnter={pickEnter}
-                shouldSwallowClick={swallowEndClick}
+                dragged={dragged}
                 onOpen={setDetails}
                 onMenu={openMenu}
                 onNotice={(track, anchor) => setNotice({ track, x: anchor.x, y: anchor.y })}
@@ -1004,7 +1031,7 @@ const LibraryRow = memo(function LibraryRow({
   onPick,
   onPickStart,
   onPickEnter,
-  shouldSwallowClick,
+  dragged,
   onOpen,
   onMenu,
   onNotice,
@@ -1030,9 +1057,9 @@ const LibraryRow = memo(function LibraryRow({
   onPickStart: (track: LibraryTrack) => void;
   /// Extends a run that is already in progress over this row.
   onPickEnter: (track: LibraryTrack) => void;
-  /// True once, for the click that ends a drag: it belongs to the gesture, not
-  /// to the row it landed on.
-  shouldSwallowClick: () => boolean;
+  /// Set once the pointer crossed into another row. The click that ends such a
+  /// gesture belongs to it, not to the row it landed on.
+  dragged: { current: boolean };
   /// Opens the track page, which is what a click on the row does.
   onOpen: (track: LibraryTrack) => void;
   /// Opens the actions menu at the pointer.
@@ -1060,7 +1087,7 @@ const LibraryRow = memo(function LibraryRow({
       onClick={(event) => {
         // The click that ends a drag belongs to the gesture: opening the track
         // page because the mouse was released over a row would undo the work.
-        if (shouldSwallowClick()) return;
+        if (dragged.current) return;
         // The page grows its cover out of this row's picture.
         rememberCoverFrom(event.currentTarget.querySelector(".lib-cover"));
         onOpen(track);
@@ -1082,18 +1109,12 @@ const LibraryRow = memo(function LibraryRow({
           stops on every row. */}
       <span
         className="lib-pick"
-        // The press arms a run; the click on the checkbox below decides the row
-        // that was pressed. Capturing here, before the checkbox sees it, is what
-        // lets the click that ends a drag be swallowed.
+        // The press sets the row and arms a run; the click that follows it is
+        // filtered out in `onPick` so the row is not toggled twice.
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.stopPropagation();
           onPickStart(track);
-        }}
-        onClickCapture={(event) => {
-          if (!shouldSwallowClick()) return;
-          event.preventDefault();
-          event.stopPropagation();
         }}
         onClick={(event) => event.stopPropagation()}
       >
