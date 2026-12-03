@@ -205,15 +205,6 @@
   flex-wrap: wrap;
 }
 
-/* The "Мне нравится" button carries the collection's own cover. */
-.likes-cover {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--surface-high);
-}
-
 .selection {
   margin-top: 20px;
   background: var(--surface-container);

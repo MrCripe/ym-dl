@@ -327,7 +327,12 @@ pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                  ?17, ?18, ?19, ?20, ?21)
          ON CONFLICT(path) DO UPDATE SET
-             track_id = excluded.track_id,
+             -- A scan reads the id out of the file's tags. A file the user linked
+             -- by hand but could not be re-downloaded still carries no id in its
+             -- tags, and rewriting the row with an empty one lost the link on
+             -- every rescan. An empty id from the tags is no news, not a reason
+             -- to drop the id the row already has.
+             track_id = CASE WHEN excluded.track_id <> '' THEN excluded.track_id ELSE track_id END,
              isrc = excluded.isrc,
              title = excluded.title,
              artist = excluded.artist,
@@ -1036,6 +1041,14 @@ mod tests {
             get(id).unwrap().expect("the row must exist").yandex_missing,
             "a rescan must keep the answer the user gave"
         );
+        // Linking by hand has to survive the same rescan: the id lives in the
+        // row, and the file's tags still say nothing about it.
+        set_track_id(id, "777").unwrap();
+        record(&local).unwrap();
+        let linked = get(id).unwrap().expect("the row must exist");
+        assert_eq!(linked.track_id, "777", "a rescan must not drop a linked id");
+        assert!(!linked.yandex_missing);
+
         // A row that gained a catalogue id no longer needs the verdict: the
         // track is demonstrably there.
         record(&first).unwrap();

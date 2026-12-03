@@ -314,8 +314,6 @@ export const api = {
   hasToken: () => call<boolean>("has_token"),
   clearToken: () => call<void>("clear_token"),
   checkToken: (token: string) => call<AccountInfo>("check_token", { token }),
-  /// The picture of "Мне нравится"; empty when the service has none.
-  likesCover: () => call<string>("likes_cover"),
   /// Opens the Yandex sign-in window and resolves once the token is captured.
   loginYandex: () => call<AccountInfo>("login_yandex"),
   resolve: (url: string) => call<SourceInfo>("resolve_source", { url }),

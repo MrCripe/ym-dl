@@ -149,21 +149,6 @@ export default function Home() {
   // One field for both jobs: a pasted link is resolved, anything else is
   // searched. Two boxes made people guess which one takes what.
   const [url, setUrl] = useState(settings?.lastUrl ?? "");
-  // The likes button shows the collection's own picture: a grey heart next to
-  // the one row that has a cover everywhere else read as a missing image.
-  const [likesCover, setLikesCover] = useState("");
-  useEffect(() => {
-    let alive = true;
-    api
-      .likesCover()
-      .then((value) => {
-        if (alive) setLikesCover(value);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [account?.uid]);
   const [hits, setHits] = useState<SearchResults | null>(null);
   const [searching, setSearching] = useState(false);
   // Narrows the list that was just resolved: a hundred-track playlist is
@@ -429,12 +414,7 @@ export default function Home() {
           <div className="divider" />
 
           <div className="quick-row">
-            <Button variant="outlined" onClick={loadLikes} disabled={loading}>
-              {likesCover ? (
-                <img className="likes-cover" src={likesCover} alt="" />
-              ) : (
-                <Icon name="favorite" />
-              )}
+            <Button variant="outlined" icon="favorite" onClick={loadLikes} disabled={loading}>
               {t("home.likes")}
             </Button>
             <span className="md-body-sm muted">{t("home.likesHint")}</span>

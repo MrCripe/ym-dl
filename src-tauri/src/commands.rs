@@ -358,20 +358,6 @@ pub async fn search_music(
         .map_err(|error| format!("{error:#}"))
 }
 
-/// The picture of "Мне нравится", for the button that loads it.
-///
-/// A separate call from `load_likes`: the picture is wanted on the home screen
-/// before anything is resolved, and fetching a thousand tracks to draw a square
-/// is not.
-#[tauri::command]
-pub async fn likes_cover(state: State<'_, AppState>) -> Result<String, String> {
-    let client = state.client().map_err(|error| format!("{error:#}"))?;
-    let settings = state.settings();
-    Ok(api::likes_cover(&client, &settings.username)
-        .await
-        .unwrap_or_default())
-}
-
 #[tauri::command]
 pub async fn load_likes(state: State<'_, AppState>) -> Result<SourceInfo, String> {
     let client = state.client().map_err(|error| format!("{error:#}"))?;
