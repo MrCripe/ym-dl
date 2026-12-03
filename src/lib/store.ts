@@ -96,8 +96,6 @@ type State = {
   picked: Set<number>;
   togglePicked: (id: number) => void;
   clearPicked: () => void;
-  /// Drops every waiting match dialog at once, not just the one on screen.
-  closeAllMatches: () => void;
   /// Bumped on every "play this" click. Clicking the row that is already in the
   /// bar leaves `playing` unchanged, so the bar needs a second signal to restart.
   playNonce: number;
@@ -128,10 +126,6 @@ type State = {
   history: HistoryEntry[];
   historySummary: HistorySummary | null;
   historyLoading: boolean;
-  /// Files the quality pass could not name, waiting for the user to pick the
-  /// catalogue match. Kept here so the dialog survives leaving the screen.
-  matchQueue: LibraryTrack[];
-  dropMatch: (id: number) => void;
   /// The library-wide quality upgrade, kept here so leaving the library screen
   /// does not hide a job that keeps running in the background.
   upgrade: UpgradeProgress | null;
@@ -270,7 +264,6 @@ export const useApp = create<State>((set, get) => ({
   historySummary: null,
   historyLoading: false,
   upgrade: null,
-  matchQueue: [],
   libraryTracks: [],
   librarySort: "added",
   libraryDescending: true,
@@ -324,22 +317,23 @@ export const useApp = create<State>((set, get) => ({
         );
       },
       onUpgrade: (progress) => set({ upgrade: progress }),
-      onNeedsMatch: (track) =>
-        set((current) =>
-          // One dialog per file: the pass can reach the same row twice only
-          // if the user restarts it, and a duplicate would open two dialogs.
-          current.matchQueue.some((queued) => queued.id === track.id)
-            ? {}
-            : { matchQueue: [...current.matchQueue, track] },
-        ),
       onUpgradeFinished: (progress) => {
         set({ upgrade: progress });
         const lang = get().settings?.language;
+        // Files with no catalogue id are not failures: they are named in their
+        // own sentence, and only a real error paints the summary red.
+        const key =
+          progress.failed > 0
+            ? "lib.upgradeAllDone"
+            : progress.unmatched > 0
+              ? "lib.upgradeAllDoneUnmatched"
+              : "lib.upgradeAllDone";
         get().toast(
-          tr(lang, "lib.upgradeAllDone", {
+          tr(lang, key, {
             upgraded: progress.upgraded,
             best: progress.best,
             failed: progress.failed,
+            unmatched: progress.unmatched,
           }),
           progress.failed > 0 ? "error" : "success",
         );
@@ -546,7 +540,10 @@ export const useApp = create<State>((set, get) => ({
 
   toggleRepeat: () => set((current) => ({ repeat: !current.repeat })),
 
-  setNowPlaying: (nowPlaying) => set({ nowPlaying }),
+  // Closing the screen clears the direction: the slide belongs to the track
+  // change that just happened, and a stale one replays when it is reopened.
+  setNowPlaying: (nowPlaying) =>
+    set(nowPlaying ? { nowPlaying } : { nowPlaying, playStep: 0 }),
 
   setPaused: (paused) => set({ paused }),
 
@@ -611,7 +608,6 @@ export const useApp = create<State>((set, get) => ({
 
   clearPicked: () => set({ picked: new Set<number>() }),
 
-  closeAllMatches: () => set({ matchQueue: [] }),
 
   setLibraryTracks: (libraryTracks) => set({ libraryTracks }),
   setLibrarySort: (librarySort) => set({ librarySort }),
@@ -750,6 +746,7 @@ export const useApp = create<State>((set, get) => ({
         upgraded: 0,
         best: 0,
         failed: 0,
+        unmatched: 0,
         title: "",
         running: true,
         cancelled: false,
@@ -974,8 +971,6 @@ export const useApp = create<State>((set, get) => ({
 
   dismissUpdate: () => set({ availableUpdate: null }),
 
-  dropMatch: (id) =>
-    set((current) => ({ matchQueue: current.matchQueue.filter((track) => track.id !== id) })),
 
   resetToken: async () => {
     await api.clearToken();

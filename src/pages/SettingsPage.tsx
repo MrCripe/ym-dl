@@ -436,6 +436,7 @@ export default function SettingsPage() {
                   { value: "none", label: t("set.lyricsNone") },
                   { value: "text", label: t("set.lyricsPlain") },
                   { value: "lrc", label: t("set.lyricsLrc") },
+                  { value: "lrc-file", label: t("set.lyricsLrcFile") },
                 ]}
               />
             }

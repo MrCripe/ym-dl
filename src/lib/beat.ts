@@ -51,6 +51,11 @@ export function attach(audio: HTMLAudioElement): () => void {
   let node: AnalyserNode | null = null;
   try {
     context = context ?? new AudioContext();
+    // A context created before any user gesture starts suspended, and a suspended
+    // graph is silence: the sound only moves through it. Resuming here means the
+    // first click on play is enough, without waiting for the full-screen player
+    // to open and run its animation frame.
+    if (context.state === "suspended") void context.resume().catch(() => undefined);
     // A fresh node per element: the previous one stays connected to its own
     // element, which is gone once the player unmounts.
     source = context.createMediaElementSource(audio);

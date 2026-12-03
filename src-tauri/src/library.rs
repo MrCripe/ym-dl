@@ -748,9 +748,27 @@ fn set_lyrics(id: i64, text: &str) -> Result<()> {
 /// songs would otherwise ship a few megabytes of words on every search keystroke.
 pub fn lyrics_of(id: i64) -> Result<Option<String>> {
     let connection = connect()?;
-    let mut statement = connection.prepare("SELECT lyrics FROM tracks WHERE id = ?1")?;
-    let mut rows = statement.query_map(params![id], |row| row.get::<_, String>(0))?;
-    Ok(rows.next().transpose()?)
+    let mut statement =
+        connection.prepare("SELECT lyrics, path FROM tracks WHERE id = ?1")?;
+    let mut rows = statement.query_map(params![id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let Some(row) = rows.next().transpose()? else {
+        return Ok(None);
+    };
+    let (text, path) = row;
+    if !text.trim().is_empty() {
+        return Ok(Some(text));
+    }
+    // A track can keep its words beside the file instead of inside it: the
+    // "timings in a .lrc" mode writes nothing into the tag, and the player reads
+    // this same function, so the sidecar has to be picked up here.
+    let sidecar = std::path::Path::new(&path).with_extension("lrc");
+    let Ok(bytes) = std::fs::read(&sidecar) else {
+        return Ok(None);
+    };
+    let text = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string();
+    Ok((!text.trim().is_empty()).then_some(text))
 }
 
 /// The stored report for a row, with the size and time it described.
@@ -987,6 +1005,25 @@ mod tests {
             "the list must not carry the text of every song"
         );
         assert_eq!(lyrics_of(id).unwrap().as_deref(), Some("первые строки"));
+
+        // A track can keep its words beside the file: the "timings in a .lrc"
+        // mode writes nothing into the tag, and the player reads this function.
+        let sidecar = dir.join("sidecar.flac");
+        std::fs::write(&sidecar, b"").unwrap();
+        std::fs::write(dir.join("sidecar.lrc"), "[00:01.00] первая строка").unwrap();
+        let sidecar_row = LibraryTrack {
+            track_id: "44".into(),
+            title: "Sidecar".into(),
+            path: sidecar.display().to_string(),
+            ..Default::default()
+        };
+        let sidecar_id = record(&sidecar_row).unwrap();
+        assert_eq!(
+            lyrics_of(sidecar_id).unwrap().as_deref(),
+            Some("[00:01.00] первая строка"),
+            "the .lrc beside the file is the text when the tag has none"
+        );
+        forget(sidecar_id).unwrap();
 
         // Forgetting returns the record so the caller knows which file to delete.
         let gone = forget(id).unwrap().expect("the row must exist");

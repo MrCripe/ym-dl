@@ -78,12 +78,25 @@ export default function MetadataSheet({
     }
   };
 
-  /// Ties the file to another catalogue row, so the next lookup starts there.
+  /// Ties the file to another catalogue row and fetches the better copy right
+  /// away: picking the right track is only useful if the file is replaced.
   const link = async (candidate: SearchTrack) => {
     setBusy(true);
     try {
       await api.libraryLink(track.id, candidate.id);
-      toast(t("meta.linked", { title: candidate.title }), "info");
+      // Replaced right away: linking is only useful if the file becomes better.
+      // One toast at the end says what happened; a running pass owns the writer,
+      // and that refusal is not a failed link.
+      try {
+        const outcome = await api.libraryUpgrade(track.id);
+        if (outcome.status === "upgraded") {
+          toast(t("lib.upgraded", { title: track.title, detail: outcome.detail }), "success");
+        } else {
+          toast(t("lib.alreadyBest", { detail: outcome.detail }), "info");
+        }
+      } catch {
+        toast(t("meta.linked", { title: candidate.title }), "info");
+      }
       onApplied();
       onClose();
     } catch (failure) {

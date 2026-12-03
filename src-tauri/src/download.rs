@@ -23,8 +23,7 @@ pub const EVENT_LOG: &str = "job://log";
 pub const EVENT_FINISHED: &str = "job://finished";
 /// Library-wide quality upgrade: per-track progress, then the final summary.
 pub const EVENT_UPGRADE: &str = "library://upgrade";
-/// A file the pass cannot name: the UI offers the catalogue matches for it.
-pub const EVENT_NEEDS_MATCH: &str = "library://needs-match";
+/// The end of the pass: the summary the library screen shows.
 pub const EVENT_UPGRADE_FINISHED: &str = "library://upgrade-finished";
 
 const BATCH: usize = 100;
@@ -502,7 +501,9 @@ impl Shared {
         }
 
         if self.settings.lyrics_format != "none" {
-            let want_synced = self.settings.lyrics_format == "lrc";
+            // "lrc-file" wants the timed text too, it just keeps it beside the
+            // audio instead of inside the tag.
+            let want_synced = matches!(self.settings.lyrics_format.as_str(), "lrc" | "lrc-file");
             // Yandex only here. The open database is a separate pass after the
             // job, so parallel downloads never hammer it.
             let found = crate::lyrics::yandex_only(&self.client, track, track_id, want_synced).await;
@@ -511,10 +512,27 @@ impl Shared {
                     // Embedded so the text travels with the file. A sidecar is only
                     // written when the text really carries timestamps: a `.lrc`
                     // without them is worse than none, players show an empty pane.
-                    if lyrics.synced {
-                        let _ = std::fs::write(path.with_extension("lrc"), &lyrics.text);
+                    // The file-only mode always writes the sidecar, timed or
+                    // not: a plain text in a .lrc is what many players read, and
+                    // dropping it would leave the track with no words at all.
+                    let file_only = self.settings.lyrics_format == "lrc-file";
+                    if lyrics.synced || file_only {
+                        let sidecar = path.with_extension("lrc");
+                        if let Err(error) = std::fs::write(&sidecar, &lyrics.text) {
+                            self.log(
+                                "warn",
+                                format!(
+                                    "Текст не записался рядом с «{}»: {error}",
+                                    sidecar.display()
+                                ),
+                            );
+                        }
                     }
-                    payload.lyrics = Some(lyrics.text);
+                    // The file-only mode leaves the tag alone: the sidecar is the
+                    // whole point of it.
+                    if !file_only {
+                        payload.lyrics = Some(lyrics.text);
+                    }
                     if !lyrics.synced {
                         self.log(
                             "info",
@@ -702,8 +720,12 @@ pub async fn upgrade_track(
     // This pass exists to make one file better, so it always asks for the best
     // stream the account has. Following the download scale here meant a user on
     // AAC 192 was handed another AAC 192 and told the file was already the best
-    // there is: the button did nothing. What is kept on disk still follows the
-    // scale - MP3 320 encodes at the end, FLAC extracts.
+    // there is: the button did nothing.
+    //
+    // The scale still decides what is kept: "MP3 320" encodes the result at the
+    // end. Every other setting keeps what the service sent, which for a better
+    // copy is FLAC - the point of the button is quality, not the size the
+    // download setting was chosen for.
     let wanted = "lossless";
 
     // Already at the target: nothing to fetch. A lossless file beats every
@@ -972,10 +994,11 @@ pub async fn upgrade_library(
         // only one who can say which track it is. Asking right when the pass
         // reaches it is what the whole "найти трек" feature is for.
         if entry.track_id.trim().is_empty() {
-            // Always offered: the picker is the only way to compare a file that
-            // has no catalogue id, and the answer is remembered per file.
-            let _ = app.emit(EVENT_NEEDS_MATCH, entry.clone());
-            progress.failed += 1;
+            // The pass does not stop to ask about every file it cannot name: a
+            // library of hand-added files would become a queue of dialogs. The
+            // row keeps its warning mark, and the picker opens from there. Counted
+            // apart from failures: nothing broke, there was nothing to compare.
+            progress.unmatched += 1;
             progress.done += 1;
             let _ = app.emit(EVENT_UPGRADE, progress.clone());
             continue;
@@ -1215,7 +1238,8 @@ impl Job {
                 list.clone()
             };
             if !pending.is_empty() && !shared.control.is_cancelled() {
-                let want_synced = shared.settings.lyrics_format == "lrc";
+                let want_synced =
+                    matches!(shared.settings.lyrics_format.as_str(), "lrc" | "lrc-file");
                 let total = pending.len();
                 shared.log(
                     "info",
@@ -1234,8 +1258,26 @@ impl Job {
                     else {
                         continue;
                     };
-                    if lyrics.synced {
-                        let _ = std::fs::write(path.with_extension("lrc"), &lyrics.text);
+                    let file_only = shared.settings.lyrics_format == "lrc-file";
+                    if lyrics.synced || file_only {
+                        let sidecar = path.with_extension("lrc");
+                        if std::fs::write(&sidecar, &lyrics.text).is_err() {
+                            shared.log(
+                                "warn",
+                                format!(
+                                    "Текст не записался рядом с «{}»",
+                                    sidecar.display()
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                    // The file-only mode is done once the sidecar is written, and
+                    // only then is the track counted: a counter that runs ahead of
+                    // the disk reports words that are not there.
+                    if file_only {
+                        found += 1;
+                        continue;
                     }
                     // The mp4 muxer refuses to copy a FLAC stream, so a lossless
                     // file can reject the tag even though everything else worked.

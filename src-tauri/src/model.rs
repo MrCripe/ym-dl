@@ -507,6 +507,8 @@ pub struct UpgradeProgress {
     /// Tracks the service already gives at the best quality. A skip, not a failure.
     pub best: usize,
     pub failed: usize,
+    /// Files with no catalogue id: nothing to compare, and nothing broken.
+    pub unmatched: usize,
     /// The track being re-downloaded right now, so the screen can name it.
     pub title: String,
     pub running: bool,

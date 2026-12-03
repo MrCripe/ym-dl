@@ -178,7 +178,7 @@ impl Settings {
         if self.quality > 3 {
             self.quality = 3;
         }
-        if !matches!(self.lyrics_format.as_str(), "none" | "text" | "lrc") {
+        if !matches!(self.lyrics_format.as_str(), "none" | "text" | "lrc" | "lrc-file") {
             self.lyrics_format = "none".into();
         }
         if !matches!(self.language.as_str(), "auto" | "ru" | "en") {

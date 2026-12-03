@@ -82,11 +82,6 @@ export default function Library() {
   // A file with no catalogue id: the quality pass cannot check it, so the user
   // picks the matching track once and the row stops being a special case.
   const [matching, setMatching] = useState<LibraryTrack | null>(null);
-  // Files the background pass could not name. They arrive as a queue, so a
-  // library of hand-added files asks once per file instead of once per run.
-  const matchQueue = useApp((state) => state.matchQueue);
-  const dropMatch = useApp((state) => state.dropMatch);
-  const queuedMatch = matchQueue[0] ?? null;
   const [busyId, setBusyId] = useState<number | null>(null);
   // The row whose menu is open, and where it was opened.
   const [menu, setMenu] = useState<{ track: LibraryTrack; x: number; y: number } | null>(null);
@@ -263,9 +258,10 @@ export default function Library() {
   loadRef.current = load;
 
   const upgrade = useCallback(async (track: LibraryTrack) => {
-    // No id and no explicit "not on Yandex" mark: ask which track this is. The
-    // same picker is on the track page and behind the row's warning mark.
-    if (!track.trackId && !track.yandexMissing) {
+    // No id means the pass cannot compare anything: ask which track this is.
+    // That holds even after "my track is not there" - the user may have picked
+    // the wrong answer, and without this the row would have no way back.
+    if (!track.trackId) {
       setMatching(track);
       return;
     }
@@ -596,21 +592,13 @@ export default function Library() {
         )}
       </div>
 
-      {matching ?? queuedMatch ? (
+      {matching ? (
         <TrackMatcher
-          key={(matching ?? queuedMatch)!.id}
-          track={(matching ?? queuedMatch)!}
-          onClose={() => {
-            if (matching) setMatching(null);
-            else if (queuedMatch) dropMatch(queuedMatch.id);
-          }}
-          onCloseAll={() => {
-            setMatching(null);
-            useApp.getState().closeAllMatches();
-          }}
+          key={matching.id}
+          track={matching}
+          onClose={() => setMatching(null)}
           onDone={async () => {
-            if (matching) setMatching(null);
-            else if (queuedMatch) dropMatch(queuedMatch.id);
+            setMatching(null);
             await load();
           }}
         />
@@ -631,7 +619,16 @@ export default function Library() {
           onMetadata={(track) => setMetadataOf(track)}
           onMatch={(track) => setMatching(track)}
           onMenu={openMenu}
-          onChanged={() => void load()}
+          onChanged={async () => {
+            await load();
+            // The page shows the row it was opened with: after the file was
+            // rewritten it has to show the new values, not the old ones.
+            setDetails((current) =>
+              current
+                ? useApp.getState().libraryTracks.find((entry) => entry.id === current.id) ?? current
+                : current,
+            );
+          }}
         />
       ) : null}
 
@@ -1248,15 +1245,12 @@ function TagEditor({
 function TrackMatcher({
   track,
   onClose,
-  onCloseAll,
   onDone,
 }: {
   track: LibraryTrack;
-  /// Skips this one file; the next waiting file takes its place.
+  /// Closes the dialog without answering; the row keeps its warning mark.
   onClose: () => void;
-  /// Closes the whole queue at once: a library of hand-added files otherwise
-  /// asks once per file, and the cross has to mean "stop asking".
-  onCloseAll: () => void;
+  /// Called after the file was linked (and replaced, when a better copy exists).
   onDone: () => void;
 }) {
   const t = useT();
@@ -1285,7 +1279,19 @@ function TrackMatcher({
     setBusy(true);
     try {
       await api.libraryLink(track.id, candidate.id);
-      toast(t("lib.matchLinked", { title: candidate.title }), "success");
+      // The point of linking is the better copy, so the file is replaced right
+      // away. One toast at the end says what actually happened; a pass that is
+      // already running owns the writer, and that refusal is not a failed link.
+      try {
+        const outcome = await api.libraryUpgrade(track.id);
+        if (outcome.status === "upgraded") {
+          toast(t("lib.upgraded", { title: track.title, detail: outcome.detail }), "success");
+        } else {
+          toast(t("lib.alreadyBest", { detail: outcome.detail }), "info");
+        }
+      } catch {
+        toast(t("lib.matchLinked", { title: candidate.title }), "info");
+      }
       onDone();
     } catch (error) {
       toast(String((error as Error).message), "error");
@@ -1318,7 +1324,7 @@ function TrackMatcher({
       <div className="modal-card" ref={card} tabIndex={-1}>
         <div className="modal-head">
           <span className="md-title">{t("lib.matchTitle")}</span>
-          <IconButton icon="close" label={t("lib.closeAll")} size="small" onClick={onCloseAll} />
+          <IconButton icon="close" label={t("lib.cancel")} size="small" onClick={onClose} />
         </div>
         <div className="modal-body">
           <p className="lib-hint">

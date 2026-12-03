@@ -235,7 +235,12 @@ export default function NowPlaying() {
             variant="filled"
             onClick={() => setPaused(!paused)}
           />
-          <IconButton icon="skip_next" label={t("lib.next")} disabled={!canNext} onClick={playNext} />
+          <IconButton
+            icon="skip_next"
+            label={t("lib.next")}
+            disabled={!canNext && !repeat}
+            onClick={playNext}
+          />
           <IconButton
             icon="refresh"
             label={repeat ? t("player.repeatOff") : t("player.repeatOn")}

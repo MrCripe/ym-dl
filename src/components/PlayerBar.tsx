@@ -239,7 +239,10 @@ export default function PlayerBar() {
       switch (event.key) {
         case " ":
           event.preventDefault();
-          toggle();
+          // Read at the keystroke, not from the closure: a pause made with the
+          // mouse would otherwise leave this handler toggling the old value, and
+          // Space could never resume.
+          setPaused(!useApp.getState().paused);
           break;
         case "ArrowRight":
           event.preventDefault();
@@ -275,7 +278,7 @@ export default function PlayerBar() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [playing, volume, setVolume, playNext, playPrev, toggleLyrics]);
+  }, [playing, volume, setVolume, playNext, playPrev, toggleLyrics, setPaused]);
 
   if (!playing) return null;
 
@@ -409,7 +412,14 @@ export default function PlayerBar() {
           variant="filled"
           onClick={toggle}
         />
-        <IconButton icon="skip_next" label={t("lib.next")} size="small" disabled={!canNext} onClick={playNext} />
+        <IconButton
+          icon="skip_next"
+          label={t("lib.next")}
+          size="small"
+          // Repeat wraps the list, so there is always a next track then.
+          disabled={!canNext && !repeat}
+          onClick={playNext}
+        />
         <button
           ref={namesRef}
           type="button"
