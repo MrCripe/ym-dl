@@ -53,6 +53,7 @@ if (!manifestAsset) {
 const manifest = JSON.parse(gh(["api", `repos/${repo}/releases/assets/${manifestAsset.id}`, "-H", "Accept: application/octet-stream"]));
 
 let changed = 0;
+let dropped = 0;
 for (const [platform, entry] of Object.entries(manifest.platforms ?? {})) {
   // The URL is either the API asset form (`…/releases/assets/<id>`) or already a
   // download link. Both are resolved back to an asset, so the script can be run
@@ -60,8 +61,13 @@ for (const [platform, entry] of Object.entries(manifest.platforms ?? {})) {
   const tail = entry.url.split("/").pop();
   const asset = byId.get(tail) ?? assets.get(tail);
   if (!asset) {
-    console.error(`${platform}: ассет ${tail} не найден в релизе`);
-    process.exit(1);
+    // One platform's file missing is not a reason to leave the whole manifest
+    // broken: the entry goes away and every other platform keeps working.
+    console.warn(`${platform}: ассет ${tail} не найден в релизе, платформа убрана`);
+    delete manifest.platforms[platform];
+    dropped += 1;
+    changed += 1;
+    continue;
   }
   if (entry.url !== asset.browser_download_url) {
     entry.url = asset.browser_download_url;

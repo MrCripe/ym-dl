@@ -105,8 +105,8 @@ jobs:
 
       # The macOS updater bundle (`.app.tar.gz`) exists for the in-app updater, not
       # for people: the `.dmg` is what gets downloaded. Leaving both on the release
-      # page only makes the choice harder, so the tarball is removed after the
-      # manifest that references it has been written.
+      # page only makes the choice harder, so the tarball is removed once the
+      # builds are done. The polish pass drops its entry from the manifest.
       - name: Drop the macOS updater archive
         if: matrix.platform == 'macos-latest'
         env:
