@@ -65,7 +65,6 @@ export default function TrackDetails({
   const [report, setReport] = useState<QualityReport | null>(null);
   const [measureError, setMeasureError] = useState("");
   const [measuring, setMeasuring] = useState(false);
-  const [enriching, setEnriching] = useState(false);
   const coverBox = useRef<HTMLDivElement>(null);
 
   // The picture grows out of the row it was clicked in, the same gesture the
@@ -154,47 +153,6 @@ export default function TrackDetails({
     }
   };
 
-  /// Fills the empty fields from MusicBrainz, Deezer and iTunes, and writes
-  /// them: the lookup lives here now, not in the tag editor.
-  const enrich = async () => {
-    setEnriching(true);
-    try {
-      const found = await api.suggestTags(track.artist, track.title);
-      // Only what is empty: a value the user typed is never replaced behind
-      // their back.
-      const pick = (was: string, next: string | null) => (was.trim() ? was : next ?? was);
-      const pickNumber = (was: number | null, next: number | null) =>
-        was !== null || next === null ? was : next;
-      const patch = {
-        artist: pick(track.artist, found.artist),
-        album: pick(track.album, found.album),
-        albumArtist: pick(track.albumArtist, found.albumArtist),
-        genre: pick(track.genre, found.genre),
-        label: pick(track.label, found.label),
-        composer: pick(track.composer, found.composer),
-        isrc: pick(track.isrc, found.isrc),
-        year: pickNumber(track.year, found.year),
-        trackNumber: pickNumber(track.trackNumber, found.trackNumber),
-        discNumber: pickNumber(track.discNumber, found.discNumber),
-      };
-      const changed = Object.keys(patch).filter(
-        (key) => patch[key as keyof typeof patch] !== track[key as keyof LibraryTrack],
-      ).length;
-      if (changed === 0) {
-        toast(t("lib.enrichNothing"), "info");
-        return;
-      }
-      await api.libraryUpdate(track.id, patch);
-      toast(t("lib.enrichDone", { count: changed, sources: found.sources.join(", ") || "—" }), "success");
-      onChanged();
-      onClose();
-    } catch (error) {
-      toast(String((error as Error).message), "error");
-    } finally {
-      setEnriching(false);
-    }
-  };
-
   const isPlaying = playing?.id === track.id;
   const toggle = () => {
     if (!isPlaying) {
@@ -271,13 +229,6 @@ export default function TrackDetails({
               variant="tonal"
               disabled={lyricsBusy}
               onClick={() => void findLyrics()}
-            />
-            <IconButton
-              icon="cloud_download"
-              label={t("lib.enrich")}
-              variant="tonal"
-              disabled={enriching}
-              onClick={() => void enrich()}
             />
           </div>
         </div>

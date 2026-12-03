@@ -341,7 +341,7 @@ pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
              codec = excluded.codec,
              bitrate = excluded.bitrate,
              size_bytes = excluded.size_bytes,
-             yandex_state = 0,
+             yandex_state = CASE WHEN excluded.track_id <> '' THEN 0 ELSE yandex_state END,
              label = excluded.label,
              composer = excluded.composer,
              comment = excluded.comment,
@@ -1024,6 +1024,22 @@ mod tests {
             "the .lrc beside the file is the text when the tag has none"
         );
         forget(sidecar_id).unwrap();
+
+        // The verdict "my track is not on Yandex" belongs to the user, not to the
+        // file: a rescan rewrites every row from the tags and used to ask the
+        // same question again.
+        mark_missing(id).unwrap();
+        let mut local = first.clone();
+        local.track_id = String::new();
+        record(&local).unwrap();
+        assert!(
+            get(id).unwrap().expect("the row must exist").yandex_missing,
+            "a rescan must keep the answer the user gave"
+        );
+        // A row that gained a catalogue id no longer needs the verdict: the
+        // track is demonstrably there.
+        record(&first).unwrap();
+        assert!(!get(id).unwrap().expect("the row must exist").yandex_missing);
 
         // Forgetting returns the record so the caller knows which file to delete.
         let gone = forget(id).unwrap().expect("the row must exist");

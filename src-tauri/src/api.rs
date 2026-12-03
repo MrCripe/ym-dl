@@ -622,17 +622,24 @@ pub async fn check_token(client: &Client) -> Result<AccountInfo> {
             .unwrap_or_default();
     }
     info.has_plus = status.plus.map(|plus| plus.has_plus).unwrap_or(false);
-    // The expiry is the only thing the interface shows from here; the permission
-    // list and the product id were never read.
-    if let Some(permissions) = status.permissions {
-        info.expires = permissions.until.unwrap_or_default();
-    }
+    // The date the interface shows is the end of the subscription itself, and
+    // that is `subscription.autoRenewable[].expires` — not `permissions.until`,
+    // which is when the high-quality permission lapses. The two are different
+    // dates, and the permission one was shown under "подписка действует до".
+    //
+    // A finished product is history, not a subscription; several live ones
+    // (Plus plus a family plan) end at different times, and the latest is the
+    // answer. The values are ISO-8601, so comparing them as text compares them
+    // as dates.
     if let Some(subscription) = status.subscription {
-        if let Some(first) = subscription.auto_renewable.into_iter().next() {
-            if info.expires.is_empty() {
-                info.expires = first.expires.unwrap_or_default();
-            }
-        }
+        info.expires = subscription
+            .auto_renewable
+            .into_iter()
+            .filter(|item| !item.finished)
+            .filter_map(|item| item.expires)
+            .filter(|value| !value.is_empty())
+            .max()
+            .unwrap_or_default();
     }
     info.note = status.advertisement.unwrap_or_default();
 
@@ -899,8 +906,11 @@ pub async fn likes_source(
     } else {
         format!("{} · ", username.trim())
     };
+    // The likes list itself carries no picture; the likes playlist does. A grey
+    // square where "Мне нравится" should be reads as a broken screen.
+    let cover = likes_cover(client, username).await;
     Ok(SourceInfo {
-        cover: None,
+        cover,
         year: None,
         quality: String::new(),
         kind: "likes".into(),
@@ -908,6 +918,27 @@ pub async fn likes_source(
         subtitle: format!("{owner}{} треков", tracks.len()),
         tracks,
     })
+}
+
+/// The picture of the likes playlist, as a data URL.
+///
+/// Missing for any reason is fine: the screen falls back to its own placeholder,
+/// and a collection is still usable without a square next to its name.
+pub async fn likes_cover(client: &Client, username: &str) -> Option<String> {
+    let owner = match username.trim() {
+        "" => client
+            .status()
+            .await
+            .ok()
+            .and_then(|status| status.account)
+            .and_then(|account| value_to_id(&account.uid))?,
+        name => name.to_string(),
+    };
+    // Kind 3 is "Мне нравится": it is a real playlist on every account.
+    let playlist = client.playlist(Some(&owner), "3").await.ok()?;
+    let uri = playlist.cover.and_then(|cover| cover.uri)?;
+    let bytes = client.cover(&uri, "400x400").await.ok()?;
+    Some(crate::image::data_url(&bytes))
 }
 
 /// Whether a typed query names this artist, ignoring case, spaces and punctuation.
@@ -1057,6 +1088,37 @@ mod tests {
     fn likes_tolerate_a_missing_library() {
         let response: LikesResponse = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(response.library.tracks.is_empty());
+    }
+
+    #[test]
+    fn the_shown_date_is_the_end_of_the_subscription() {
+        // `permissions.until` is when the high-quality permission lapses, which
+        // is a different date from the subscription. Showing it under "подписка
+        // действует до" told the user their Plus ended on a day it did not.
+        let json = serde_json::json!({
+            "account": { "uid": 1, "login": "user" },
+            "plus": { "hasPlus": true },
+            "permissions": { "values": ["high-quality"], "until": "2026-12-11T18:55:36+00:00" },
+            "subscription": {
+                "autoRenewable": [
+                    { "product": { "productId": "plus" }, "expires": "2027-03-01T00:00:00+00:00", "finished": false },
+                    { "product": { "productId": "old" }, "expires": "2025-01-01T00:00:00+00:00", "finished": true }
+                ],
+                "canStartTrial": false,
+                "hadAnySubscription": true
+            }
+        });
+        let status: Status = serde_json::from_value(json).unwrap();
+        let expires = status
+            .subscription
+            .unwrap()
+            .auto_renewable
+            .into_iter()
+            .filter(|item| !item.finished)
+            .filter_map(|item| item.expires)
+            .max()
+            .unwrap_or_default();
+        assert_eq!(expires, "2027-03-01T00:00:00+00:00");
     }
 
     #[test]

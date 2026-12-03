@@ -43,8 +43,8 @@ export type Settings = {
   m3uFullOnly: boolean;
   /// Write `explicit`, `label` and `composer` when the service provides them.
   extendedTags: boolean;
-  /// Offer catalogue matches for files that have no track id.
-
+  /// Take tracks the catalogue refuses to serve from a community mirror.
+  bypassCensorship: boolean;
 };
 
 export type AccountInfo = {
@@ -242,24 +242,6 @@ export type TagPatch = {
   explicit?: boolean;
 };
 
-/// What the catalogues could tell about a track. Missing fields are unknown,
-/// not empty: the editor only fills what it actually got.
-export type TagSuggestion = {
-  title: string | null;
-  artist: string | null;
-  album: string | null;
-  albumArtist: string | null;
-  year: number | null;
-  trackNumber: number | null;
-  discNumber: number | null;
-  genre: string | null;
-  label: string | null;
-  composer: string | null;
-  isrc: string | null;
-  explicit: boolean | null;
-  sources: string[];
-};
-
 export type ScanReport = {
   scanned: number;
   added: number;
@@ -332,6 +314,8 @@ export const api = {
   hasToken: () => call<boolean>("has_token"),
   clearToken: () => call<void>("clear_token"),
   checkToken: (token: string) => call<AccountInfo>("check_token", { token }),
+  /// The picture of "Мне нравится"; empty when the service has none.
+  likesCover: () => call<string>("likes_cover"),
   /// Opens the Yandex sign-in window and resolves once the token is captured.
   loginYandex: () => call<AccountInfo>("login_yandex"),
   resolve: (url: string) => call<SourceInfo>("resolve_source", { url }),
@@ -375,7 +359,6 @@ export const api = {
   /// Text of a `.lrc` file the user picked.
   readLrcFile: (path: string) => call<string>("read_lrc_file", { path }),
   /// Tags suggested by the free catalogues for these values.
-  suggestTags: (artist: string, title: string) => call<TagSuggestion>("suggest_tags", { artist, title }),
   /// The lyrics of one file, read when the player opens it.
   libraryLyrics: (id: number) => call<string>("library_lyrics", { id }),
   /// Measures a file, or answers from the cache until the file changes size.

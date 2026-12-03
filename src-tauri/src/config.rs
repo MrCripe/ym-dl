@@ -79,6 +79,10 @@ pub struct Settings {
     pub mp3_copy: bool,
     /// Write `explicit`, `label` and `composer` when the service provides them.
     pub extended_tags: bool,
+    /// Take tracks the catalogue refuses to serve from a community mirror
+    /// instead of failing them. Off by default: it is someone else's copy of
+    /// the song, not the one the account paid for.
+    pub bypass_censorship: bool,
 }
 
 impl Default for Settings {
@@ -118,6 +122,7 @@ impl Default for Settings {
             quality_scale: 1,
             mp3_copy: false,
             extended_tags: true,
+            bypass_censorship: false,
         }
     }
 }

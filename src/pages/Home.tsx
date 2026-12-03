@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, type SearchResults } from "../lib/api";
 import { linksIn, useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
-import { Badge, Button, Checkbox, Icon, IconButton, TextField } from "../components/ui";
+import { Badge, Button, Checkbox, Icon, IconButton, Switch, TextField } from "../components/ui";
 
 /**
  * Search results, laid out the way the reference client does it: the top tracks
@@ -121,6 +121,16 @@ export default function Home() {
   const downloading = useApp((state) => state.downloading);
   const settings = useApp((state) => state.settings);
   const account = useApp((state) => state.account);
+  const patchSettings = useApp((state) => state.patchSettings);
+  // Blocked tracks are normally unselectable: the catalogue will not serve
+  // them. With the bypass on they are ordinary rows, fetched from a mirror.
+  const bypass = useApp(
+    (state) => (state.settingsDraft ?? state.settings)?.bypassCensorship ?? false,
+  );
+  const pickable = useCallback(
+    (track: { available: boolean }) => track.available || bypass,
+    [bypass],
+  );
   const resolve = useApp((state) => state.resolve);
   const loadLikes = useApp((state) => state.loadLikes);
   const toggleTrack = useApp((state) => state.toggleTrack);
@@ -139,6 +149,21 @@ export default function Home() {
   // One field for both jobs: a pasted link is resolved, anything else is
   // searched. Two boxes made people guess which one takes what.
   const [url, setUrl] = useState(settings?.lastUrl ?? "");
+  // The likes button shows the collection's own picture: a grey heart next to
+  // the one row that has a cover everywhere else read as a missing image.
+  const [likesCover, setLikesCover] = useState("");
+  useEffect(() => {
+    let alive = true;
+    api
+      .likesCover()
+      .then((value) => {
+        if (alive) setLikesCover(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [account?.uid]);
   const [hits, setHits] = useState<SearchResults | null>(null);
   const [searching, setSearching] = useState(false);
   // Narrows the list that was just resolved: a hundred-track playlist is
@@ -239,8 +264,8 @@ export default function Home() {
   }, [source]);
 
   const available = useMemo(
-    () => source?.tracks.filter((track) => track.available).length ?? 0,
-    [source],
+    () => source?.tracks.filter(pickable).length ?? 0,
+    [source, pickable],
   );
 
   const queueTotal = useMemo(
@@ -404,10 +429,29 @@ export default function Home() {
           <div className="divider" />
 
           <div className="quick-row">
-            <Button variant="outlined" icon="favorite" onClick={loadLikes} disabled={loading}>
+            <Button variant="outlined" onClick={loadLikes} disabled={loading}>
+              {likesCover ? (
+                <img className="likes-cover" src={likesCover} alt="" />
+              ) : (
+                <Icon name="favorite" />
+              )}
               {t("home.likes")}
             </Button>
             <span className="md-body-sm muted">{t("home.likesHint")}</span>
+          </div>
+
+          {/* Blocked tracks stay selectable here: the choice belongs to the
+              user, and the switch is the only place it is made. */}
+          <div className="quick-row">
+            <Switch
+              checked={bypass}
+              label={t("home.censor")}
+              onChange={(value) => patchSettings({ bypassCensorship: value })}
+            />
+            <div className="stack">
+              <span className="md-body-sm">{t("home.censor")}</span>
+              <span className="md-body-sm muted">{t("home.censorHint")}</span>
+            </div>
           </div>
 
         </div>
@@ -480,9 +524,7 @@ export default function Home() {
                   listFilter.trim()
                     ? setSelected([
                         ...selected,
-                        ...visibleTracks
-                          .filter((track) => track.available)
-                          .map((track) => track.id),
+                        ...visibleTracks.filter(pickable).map((track) => track.id),
                       ])
                     : setAllTracks(true)
                 }
@@ -522,13 +564,13 @@ export default function Home() {
                     // Keyed by id alone: an index changes on every keystroke in the
                     // filter and replays the entrance animation for the whole list.
                     key={track.id}
-                    className={`track-row ${track.available ? "" : "disabled"}`}
+                    className={`track-row ${pickable(track) ? "" : "disabled"}`}
                     style={{ ["--i" as string]: Math.min(positionOf.get(track.id) ?? 0, 24) }}
-                    onClick={() => track.available && toggleTrack(track.id)}
+                    onClick={() => pickable(track) && toggleTrack(track.id)}
                   >
                     <Checkbox
                       checked={checked}
-                      disabled={!track.available}
+                      disabled={!pickable(track)}
                       label={track.title}
                       onChange={() => toggleTrack(track.id)}
                     />
@@ -541,7 +583,9 @@ export default function Home() {
                       </span>
                     </div>
                     {!track.available ? (
-                      <Badge tone="error">{t("home.unavailable")}</Badge>
+                      <Badge tone={bypass ? "warning" : "error"}>
+                        {bypass ? t("home.censorBadge") : t("home.unavailable")}
+                      </Badge>
                     ) : null}
                     <span className="duration">{track.duration}</span>
                   </div>

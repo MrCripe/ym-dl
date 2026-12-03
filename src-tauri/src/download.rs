@@ -9,7 +9,7 @@ use crate::api::{self, Client};
 use crate::audio;
 use crate::config::Settings;
 use crate::model::{JobProgress, Track, TrackState, UpgradeProgress};
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -118,6 +118,8 @@ struct Shared {
     /// Every file this job wrote, tagged with the batch it came from, so the
     /// closing pass can write one playlist per album or collection.
     written: Mutex<Vec<(String, PathBuf)>>,
+    /// The mirror list, loaded once per job when the switch is on.
+    censor: Mutex<Option<crate::censor::Catalog>>,
 }
 
 impl Shared {
@@ -221,10 +223,6 @@ impl Shared {
         source_kind: &str,
         batch_title: &str,
     ) {
-        if !track.available {
-            self.settle(index, "failed", "трек недоступен в регионе", "");
-            return;
-        }
         let item = api::track_item(track);
         let pattern = self.settings.pattern_for(source_kind);
         let mut base = target_dir.join(audio::base_path(
@@ -255,6 +253,22 @@ impl Shared {
             }
         }
 
+        // The catalogue refused this track: no signed request changes that, so
+        // the only source left is the community copy — and only when the switch
+        // is on. A missing entry is a plain "not available in the region".
+        if !track.available {
+            match self.mirror_for(&item.id) {
+                Some(url) => {
+                    self.from_mirror(index, track, &base, &url).await;
+                    return;
+                }
+                None => {
+                    self.settle(index, "failed", "трек недоступен в регионе", "");
+                    return;
+                }
+            }
+        }
+
         // The scale is the one the settings screen shows: 0/1 are the two
         // lossy streams the service hands out, 2 and 3 both ask for the best
         // the account has and differ only in what is kept on disk (MP3 320
@@ -267,8 +281,24 @@ impl Shared {
         let info = match self.client.download_info(&item.id, quality).await {
             Ok(info) => info,
             Err(error) => {
-                self.settle(index, "failed", &format!("{error:#}"), "");
-                return;
+                // A blocked track still answers the catalogue with a name and an
+                // id; it is `get-file-info` that refuses to sign a link for it.
+                // That is where the mirror becomes the only source, so the
+                // failure is not final while the switch is on.
+                match self.mirror_for(&item.id) {
+                    Some(url) => {
+                        self.log(
+                            "warn",
+                            format!("«{}» не отдаётся каталогом, беру из обхода: {error:#}", item.title),
+                        );
+                        self.from_mirror(index, track, &base, &url).await;
+                        return;
+                    }
+                    None => {
+                        self.settle(index, "failed", &format!("{error:#}"), "");
+                        return;
+                    }
+                }
             }
         };
         let (container, codec) = audio::container_name(&info.codec);
@@ -438,6 +468,121 @@ impl Shared {
             }
         }
         self.settle(index, "ok", &label, &final_path.display().to_string());
+    }
+
+    /// The mirror's URL for a catalogue id, when the switch is on and the list
+    /// has that track.
+    fn mirror_for(&self, id: &str) -> Option<String> {
+        let slot = self.censor.lock().ok()?;
+        slot.as_ref()
+            .and_then(|catalog| catalog.lookup(id))
+            .map(str::to_string)
+    }
+
+    /// Saves a copy from the community mirror.
+    ///
+    /// The file arrives with no name and no tags: the container is read from the
+    /// first bytes, the tags come from the catalogue entry. The result is
+    /// indistinguishable from a normal download in the library, which is the
+    /// point — the user asked for the song, not for a second kind of file.
+    ///
+    /// ponytail: no FLAC extraction and no MP3 re-encode — the mirror publishes
+    /// MP3 and AAC only. Add both when a mirror starts shipping lossless.
+    async fn from_mirror(&self, index: usize, track: &Track, base: &Path, url: &str) {
+        let item = api::track_item(track);
+        self.update(index, |state| state.status = "downloading".into());
+        let mut last_emit = Instant::now();
+        let body = self
+            .mirror_stream(url, |done, total| {
+                if last_emit.elapsed().as_millis() >= PROGRESS_INTERVAL_MS {
+                    last_emit = Instant::now();
+                    self.update(index, |state| {
+                        state.done_bytes = done;
+                        state.total_bytes = total;
+                    });
+                }
+                !self.control.is_cancelled()
+            })
+            .await;
+        let body = match body {
+            Ok(body) => body,
+            Err(error) => {
+                if self.control.is_cancelled() {
+                    self.settle(index, "cancelled", "остановлено", "");
+                } else {
+                    self.settle(index, "failed", &format!("обход: {error:#}"), "");
+                }
+                return;
+            }
+        };
+
+        let (container, codec) = container_of(&body);
+        let extension = audio::extension_for(container, codec);
+        let final_path = self.claim(PathBuf::from(format!("{}{extension}", base.display())));
+        if let Some(parent) = final_path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                self.settle(index, "failed", &format!("не удалось создать папку: {error}"), "");
+                return;
+            }
+        }
+        let temp = audio::part_path(&final_path);
+        if let Err(error) = std::fs::write(&temp, &body) {
+            self.settle(index, "failed", &format!("не удалось записать файл: {error}"), "");
+            return;
+        }
+        if let Err(error) = std::fs::rename(&temp, &final_path) {
+            let _ = std::fs::remove_file(&temp);
+            self.settle(index, "failed", &format!("не удалось переименовать файл: {error}"), "");
+            return;
+        }
+        if let Err(error) = self.tag(index, track, &final_path, &item.id).await {
+            self.log("warn", format!("Теги не записались для «{}»: {error:#}", item.title));
+        }
+        // The bitrate is unknown: the mirror does not describe its files, and a
+        // made-up number would be a lie the quality pass acts on.
+        self.remember(track, &final_path, codec, 0);
+        self.settle(
+            index,
+            "ok",
+            &format!("{codec} · через обход"),
+            &final_path.display().to_string(),
+        );
+    }
+
+    /// One plain GET for the mirror.
+    ///
+    /// Deliberately not `Client::audio_stream`: that one carries the account
+    /// headers, and the token belongs to the music service, not to a third host.
+    async fn mirror_stream(
+        &self,
+        url: &str,
+        mut on_chunk: impl FnMut(u64, u64) -> bool,
+    ) -> Result<Vec<u8>> {
+        let mut response = self
+            .client
+            .http()
+            .get(url)
+            .timeout(std::time::Duration::from_secs(600))
+            .send()
+            .await
+            .context("каталог обхода не открылся")?;
+        if !response.status().is_success() {
+            bail!("каталог обхода ответил HTTP {}", response.status().as_u16());
+        }
+        let total = response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let mut body: Vec<u8> = Vec::with_capacity((total as usize).min(32 * 1024 * 1024));
+        while let Some(chunk) = response.chunk().await.context("обрыв соединения с каталогом")? {
+            body.extend_from_slice(&chunk);
+            if !on_chunk(body.len() as u64, total) {
+                bail!("загрузка остановлена");
+            }
+        }
+        Ok(body)
     }
 
     /// Writes the finished file into the local index.
@@ -655,6 +800,23 @@ pub struct UpgradeOutcome {
     pub status: String,
     pub detail: String,
     pub path: Option<String>,
+}
+
+/// The container of a file whose name says nothing about it.
+///
+/// The mirror publishes bare files without an extension, and both the tagger and
+/// the demuxer identify the format by it. The magic bytes are the only honest
+/// source; the last arm assumes MP3, which is what nearly all of the catalogue
+/// is, rather than refusing a file that would still play.
+fn container_of(bytes: &[u8]) -> (&'static str, &'static str) {
+    match bytes {
+        [b'f', b'L', b'a', b'C', ..] => ("FLAC", "FLAC"),
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => ("MP4", "AAC"),
+        [0xFF, 0xFB, ..] | [0xFF, 0xF3, ..] | [0xFF, 0xF2, ..] | [b'I', b'D', b'3', ..] => {
+            ("MP3", "MP3")
+        }
+        _ => ("MP3", "MP3"),
+    }
 }
 
 /// Whether a codec is already lossless, whatever spelling the caller has:
@@ -1083,6 +1245,7 @@ impl Job {
                 claimed: Mutex::new(std::collections::HashSet::new()),
                 missing_lyrics: Mutex::new(Vec::new()),
                 written: Mutex::new(Vec::new()),
+                censor: Mutex::new(None),
             }),
             batches,
         }
@@ -1093,6 +1256,23 @@ impl Job {
         let wanted: usize = self.batches.iter().map(|batch| batch.track_ids.len()).sum();
         if wanted == 0 {
             anyhow::bail!("Ничего не выбрано");
+        }
+
+        // One list for the whole job: asking per track would fetch the same
+        // two-hundred-kilobyte file once per blocked song.
+        if shared.settings.bypass_censorship {
+            match crate::censor::load(shared.client.http()).await {
+                Ok(catalog) => {
+                    shared.log("info", format!("Каталог обхода: {} треков", catalog.len()));
+                    if let Ok(mut slot) = shared.censor.lock() {
+                        *slot = Some(catalog);
+                    }
+                }
+                Err(error) => shared.log(
+                    "warn",
+                    format!("Каталог обхода недоступен, заблокированные треки пропущены: {error:#}"),
+                ),
+            }
         }
 
         // Every track keeps the kind of the batch it came from: the path template
@@ -1420,6 +1600,21 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nameless_file_is_identified_by_its_first_bytes() {
+        // What the mirror actually serves: an MP3 frame, an ISO base media header
+        // and a FLAC stream. A wrong guess here writes the file with an extension
+        // the tagger and the demuxer both refuse.
+        assert_eq!(container_of(&[0xFF, 0xFB, 0x90, 0x44]), ("MP3", "MP3"));
+        assert_eq!(
+            container_of(&[0x00, 0x00, 0x00, 0x1C, b'f', b't', b'y', b'p', b'i', b's']),
+            ("MP4", "AAC")
+        );
+        assert_eq!(container_of(b"fLaC\x00\x00\x00"), ("FLAC", "FLAC"));
+        // An ID3 tag hides the frame, and the file is still an MP3.
+        assert_eq!(container_of(b"ID3\x04\x00"), ("MP3", "MP3"));
+    }
 
     #[test]
     fn identical_names_get_distinct_paths() {

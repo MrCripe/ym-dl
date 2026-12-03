@@ -6455,7 +6455,7 @@ dependencies = [
 
 [[package]]
 name = "ym-dl"
-version = "1.4.5"
+version = "1.4.6"
 dependencies = [
  "aes 0.8.4",
  "anyhow",

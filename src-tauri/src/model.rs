@@ -158,6 +158,17 @@ pub struct Playlist {
     pub tracks: Vec<PlaylistEntry>,
     #[serde(default)]
     pub owner: Option<Owner>,
+    #[serde(default)]
+    pub cover: Option<PlaylistCover>,
+}
+
+/// A playlist picture. The uri still carries a `%%` size placeholder, which
+/// `Client::cover` fills in before the request.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistCover {
+    #[serde(default)]
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

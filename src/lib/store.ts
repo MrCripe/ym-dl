@@ -635,7 +635,7 @@ export const useApp = create<State>((set, get) => ({
             trackIds,
             sourceKind: source.kind,
             title,
-            full: isFullSource(source, trackIds),
+            full: isFullSource(source, trackIds, bypassOn()),
           },
         },
       ],
@@ -680,7 +680,12 @@ export const useApp = create<State>((set, get) => ({
             id: Date.now() + index,
             title,
             count: trackIds.length,
-            batch: { trackIds, sourceKind: source.kind, title, full: isFullSource(source, trackIds) },
+            batch: {
+              trackIds,
+              sourceKind: source.kind,
+              title,
+              full: isFullSource(source, trackIds, bypassOn()),
+            },
           });
         }
       } catch {
@@ -809,9 +814,14 @@ export const useApp = create<State>((set, get) => ({
     set({ loadingSource: true, resolveProgress: null });
     try {
       const source = await api.resolve(url);
+      const bypass = bypassOn();
       set({
         source,
-        selected: new Set(source.tracks.filter((track) => track.available).map((track) => track.id)),
+        selected: new Set(
+          source.tracks
+            .filter((track) => track.available || bypass)
+            .map((track) => track.id),
+        ),
         loadingSource: false,
         resolveProgress: null,
       });
@@ -862,9 +872,17 @@ export const useApp = create<State>((set, get) => ({
   setAllTracks: (value) =>
     set((current) => {
       if (!current.source) return {};
+      // With the bypass on, a blocked track is as selectable as any other: the
+      // download takes it from the mirror instead of the catalogue.
+      const bypass =
+        (current.settingsDraft ?? current.settings)?.bypassCensorship ?? false;
       return {
         selected: value
-          ? new Set(current.source.tracks.filter((track) => track.available).map((track) => track.id))
+          ? new Set(
+              current.source.tracks
+                .filter((track) => track.available || bypass)
+                .map((track) => track.id),
+            )
           : new Set<string>(),
       };
     }),
@@ -884,7 +902,7 @@ export const useApp = create<State>((set, get) => ({
         sourceKind: source.kind,
         // The history row and the playlist name come from here.
         title: source.kind === "likes" ? tr(get().settings?.language, "home.likesOwn") : source.title,
-        full: isFullSource(source, trackIds),
+        full: isFullSource(source, trackIds, bypassOn()),
       });
     }
     const seen = new Set<string>();
@@ -1000,7 +1018,15 @@ export const useApp = create<State>((set, get) => ({
     set((current) => ({ toasts: current.toasts.filter((toast) => toast.id !== id) })),
 }));
 
-/**
+/// Whether the user asked for blocked tracks to be taken from a mirror.
+///
+/// Read from the draft: the switch saves itself a moment later, and a batch
+/// queued in that window must follow what the screen shows.
+function bypassOn(): boolean {
+  const { settingsDraft, settings } = useApp.getState();
+  return (settingsDraft ?? settings)?.bypassCensorship ?? false;
+}
+
 /**
  * Whether the selection covers the whole source.
  *
@@ -1012,6 +1038,9 @@ export const useApp = create<State>((set, get) => ({
 export function isFullSource(
   source: { kind: string; tracks: { id: string; available: boolean }[] },
   trackIds: string[],
+  // With the bypass on, a blocked track is downloaded like any other, so a
+  // collection that includes one is still complete.
+  bypass = false,
 ): boolean {
   // "Мне нравится" is a list the user curates: downloaded whole, it is a playlist
   // like any other. A single track never is.
@@ -1019,7 +1048,9 @@ export function isFullSource(
   // Unique ids: a playlist may list the same track twice, and counting rows
   // would then report a complete download as partial forever.
   const available = new Set(
-    source.tracks.filter((track) => track.available).map((track) => track.id),
+    source.tracks
+      .filter((track) => track.available || bypass)
+      .map((track) => track.id),
   ).size;
   return available > 0 && new Set(trackIds).size === available;
 }
