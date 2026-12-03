@@ -24,6 +24,9 @@ let element: HTMLAudioElement | null = null;
 /// a second node for the same element, and the player builds a fresh element
 /// whenever playback stops, so the pairing has to be remembered.
 let wired: HTMLAudioElement | null = null;
+/// The nodes of the element that is currently wired, so they can be released
+/// when the player builds a new element.
+let live: { source: MediaElementAudioSourceNode; node: AnalyserNode } | null = null;
 let data: Uint8Array<ArrayBuffer> | null = null;
 let average = 0;
 
@@ -35,6 +38,15 @@ let average = 0;
 export function attach(audio: HTMLAudioElement): () => void {
   element = audio;
   if (wired === audio) return () => undefined;
+  // The previous element is gone once a new one arrives, so its nodes are
+  // released here and not on unmount: disconnecting the element that is still
+  // playing cuts the sound off, and a second `createMediaElementSource` for the
+  // same element throws, leaving playback silent for good.
+  if (live) {
+    live.source.disconnect();
+    live.node.disconnect();
+    live = null;
+  }
   let source: MediaElementAudioSourceNode | null = null;
   let node: AnalyserNode | null = null;
   try {
@@ -54,22 +66,16 @@ export function attach(audio: HTMLAudioElement): () => void {
     node.connect(context.destination);
     data = new Uint8Array(node.frequencyBinCount);
     wired = audio;
+    live = { source, node };
   } catch {
     // A webview that refuses Web Audio is not a reason to lose playback: the
     // page keeps its cover, just without the pulse.
     analyser = null;
   }
+  // The graph stays connected for as long as the element lives: a track change
+  // re-runs the effect, and disconnecting here silenced the next track.
   return () => {
     element = null;
-    // The nodes belong to the element that is going away: left connected, every
-    // stop and play would add another analyser to the graph for good.
-    if (wired === audio) wired = null;
-    if (analyser === node) {
-      analyser = null;
-      data = null;
-    }
-    source?.disconnect();
-    node?.disconnect();
   };
 }
 

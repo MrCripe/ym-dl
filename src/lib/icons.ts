@@ -59,5 +59,6 @@ export const ICON_NAMES: ReadonlySet<string> = new Set([
   "tune",
   "upload_file",
   "verified",
+  "volume_up",
   "warning",
 ]);
