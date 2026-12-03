@@ -1237,7 +1237,13 @@
   color: inherit;
   font: inherit;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  resize: vertical;
+  /* A template is one line: a box that scrolls inside a modal that scrolls is
+     two scrollbars for a value the user can see whole. The field grows with its
+     content instead, up to a few lines. */
+  resize: none;
+  overflow-y: auto;
+  min-height: 44px;
+  max-height: 160px;
 }
 
 .format-input:focus-visible {
@@ -2513,6 +2519,20 @@
   background: var(--surface-high);
   box-shadow: var(--shadow-3);
   animation: modal-in var(--dur-medium2) var(--ease-emphasized) both;
+}
+
+/* A sheet that holds a list or a template needs more room than a form: the
+   preset grid and the tag chips were being squeezed into a column meant for two
+   buttons. */
+.modal-card.wide {
+  width: min(760px, 100%);
+}
+
+/* A sheet that holds a list or a template needs more room than a form: the
+   preset grid and the tag chips were being squeezed into a column meant for two
+   buttons. */
+.modal-card.wide {
+  width: min(760px, 100%);
 }
 
 .modal-head {

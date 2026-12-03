@@ -95,6 +95,9 @@ type State = {
   /// Rows ticked in the library. Ids, not objects: the list is reloaded often.
   picked: Set<number>;
   togglePicked: (id: number) => void;
+  /// Picks or unpicks one row outright. Dragging across the list sets the same
+  /// value on every row it touches, which a toggle cannot do.
+  setPicked: (id: number, picked: boolean) => void;
   clearPicked: () => void;
   /// Bumped on every "play this" click. Clicking the row that is already in the
   /// bar leaves `playing` unchanged, so the bar needs a second signal to restart.
@@ -626,6 +629,15 @@ export const useApp = create<State>((set, get) => ({
       return { picked };
     });
   },
+
+  setPicked: (id, picked) =>
+    set((current) => {
+      if (current.picked.has(id) === picked) return {};
+      const next = new Set(current.picked);
+      if (picked) next.add(id);
+      else next.delete(id);
+      return { picked: next };
+    }),
 
   clearPicked: () => set({ picked: new Set<number>() }),
 

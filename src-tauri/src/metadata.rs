@@ -171,6 +171,27 @@ struct MbRecording {
 struct MbArtistCredit {
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    artist: Option<MbArtist>,
+}
+
+/// The credited act, as the search response spells it.
+///
+/// Only the genres are read: MusicBrainz tags an artist far more often than it
+/// tags a recording, and a track that no catalogue gives a genre for is still
+/// better off with the one its act is known by.
+#[derive(Debug, Deserialize)]
+struct MbArtist {
+    #[serde(default)]
+    genres: Vec<MbGenre>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MbGenre {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    count: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,7 +235,16 @@ struct MbTrack {
     number: String,
 }
 
-async fn musicbrainz(http: &reqwest::Client, artist: &str, title: &str) -> Result<TagSuggestion> {
+/// What MusicBrainz said: the fields, plus the act's own genre.
+///
+/// The genre travels separately because it is a last resort: iTunes names the
+/// genre of the release, which is the closer answer, and a genre from the artist
+/// must not win over it.
+async fn musicbrainz(
+    http: &reqwest::Client,
+    artist: &str,
+    title: &str,
+) -> Result<(TagSuggestion, Option<String>)> {
     musicbrainz_turn().await;
     // The query language needs quotes escaped; a stray one would change the
     // meaning of the whole expression.
@@ -234,10 +264,20 @@ async fn musicbrainz(http: &reqwest::Client, artist: &str, title: &str) -> Resul
     )
     .await?;
     let Some(recording) = response.and_then(|body| body.recordings.into_iter().next()) else {
-        return Ok(TagSuggestion::default());
+        return Ok((TagSuggestion::default(), None));
     };
 
     let mut suggestion = TagSuggestion::default();
+    // The most-used genre of the credited act, which is what a listener would
+    // call the track's genre when no catalogue tags the recording itself.
+    let artist_genre = recording
+        .artist_credit
+        .iter()
+        .filter_map(|credit| credit.artist.as_ref())
+        .flat_map(|artist| artist.genres.iter())
+        .filter(|genre| !genre.name.is_empty())
+        .max_by_key(|genre| genre.count)
+        .map(|genre| genre.name.clone());
     if !recording.title.is_empty() {
         suggestion.title = Some(recording.title.clone());
     }
@@ -294,7 +334,7 @@ async fn musicbrainz(http: &reqwest::Client, artist: &str, title: &str) -> Resul
         }
     }
     suggestion.sources.push("MusicBrainz".into());
-    Ok(suggestion)
+    Ok((suggestion, artist_genre))
 }
 
 // --- Deezer ---------------------------------------------------------------
@@ -445,12 +485,19 @@ pub async fn suggest(http: &reqwest::Client, artist: &str, title: &str) -> TagSu
     // MusicBrainz first (it carries the credits), then the two that do not
     // depend on it in parallel: three round trips in sequence made the button
     // feel stuck on a slow network.
-    if let Ok(found) = musicbrainz(http, artist, title).await {
+    let mut artist_genre = None;
+    if let Ok((found, genre)) = musicbrainz(http, artist, title).await {
         suggestion.fill_from(found);
+        artist_genre = genre;
     }
     let (dz, it) = tokio::join!(deezer(http, artist, title), itunes(http, artist, title));
     for found in [dz.ok(), it.ok()].into_iter().flatten() {
         suggestion.fill_from(found);
+    }
+    // Last: a genre from the act is the vaguest of the three, so it only fills a
+    // field nothing else answered.
+    if suggestion.genre.is_none() {
+        suggestion.genre = artist_genre;
     }
     // Nothing found anywhere: the caller then shows "ничего не нашлось" instead
     // of a list of services that all answered with empty answers.
@@ -519,6 +566,9 @@ pub fn propose(
     };
     let text = |value: Option<String>| value.map(|value| (value.clone(), serde_json::json!(value)));
 
+    // The catalogue answers last, not first: its names are whatever the uploader
+    // typed, while MusicBrainz and iTunes agree on a spelling far more often. A
+    // field only the catalogue has still gets filled.
     let (title, artist, album) = match candidate {
         Some(track) => (
             Some(track.title.clone()),
@@ -531,21 +581,21 @@ pub fn propose(
     push(
         "title",
         current.title.clone(),
-        text(title.or_else(|| external.title.clone())),
+        text(external.title.clone().or(title)),
         &mut patch,
         &mut diffs,
     );
     push(
         "artist",
         current.artist.clone(),
-        text(artist.or_else(|| external.artist.clone())),
+        text(external.artist.clone().or(artist)),
         &mut patch,
         &mut diffs,
     );
     push(
         "album",
         current.album.clone(),
-        text(album.or_else(|| external.album.clone())),
+        text(external.album.clone().or(album)),
         &mut patch,
         &mut diffs,
     );
@@ -648,11 +698,11 @@ pub fn propose(
 
     proposal.diffs = diffs;
     proposal.patch = serde_json::Value::Object(patch);
-    let mut sources = Vec::new();
+    let mut sources = external.sources.clone();
     if candidate.is_some() {
+        // Last in the list, matching the order the fields were filled in.
         sources.push("Яндекс".to_string());
     }
-    sources.extend(external.sources.iter().cloned());
     proposal.sources = sources;
     proposal
 }
@@ -804,7 +854,36 @@ mod tests {
             serde_json::from_value(proposal.patch.clone()).expect("the patch must deserialize");
         assert_eq!(parsed.year, Some(Some(1991)));
         assert_eq!(parsed.album.as_deref(), Some("Record"));
-        assert_eq!(proposal.sources, vec!["Яндекс", "MusicBrainz"]);
+        // The catalogue is named last, in the order its answers were used.
+        assert_eq!(proposal.sources, vec!["MusicBrainz", "Яндекс"]);
+    }
+
+    #[test]
+    fn the_free_catalogues_beat_the_uploaders_typing() {
+        // The catalogue title is whatever the uploader typed; a free catalogue
+        // that knows the release spells it the way the label does. The catalogue
+        // is the fallback, not the first word.
+        let entry = row("Song", "Band", 200_000);
+        let external = TagSuggestion {
+            title: Some("Song (Remastered 2011)".into()),
+            sources: vec!["MusicBrainz".into()],
+            ..Default::default()
+        };
+        let proposal = propose(&entry, Some(&track("Song", 200_000)), &external);
+        let title = proposal
+            .diffs
+            .iter()
+            .find(|diff| diff.field == "title")
+            .expect("the title must be offered");
+        assert_eq!(title.after, "Song (Remastered 2011)");
+
+        // A field no free catalogue has still comes from the catalogue.
+        let album = proposal
+            .diffs
+            .iter()
+            .find(|diff| diff.field == "album")
+            .expect("the album must be offered");
+        assert_eq!(album.after, "Record");
     }
 
     #[test]

@@ -102,7 +102,22 @@ export default function Library() {
   // does not silently drop the selection.
   const picked = useApp((state) => state.picked);
   const togglePicked = useApp((state) => state.togglePicked);
+  const setPicked = useApp((state) => state.setPicked);
   const clearPicked = useApp((state) => state.clearPicked);
+  /// A drag across the list sets one value on every row it touches. The value
+  /// is decided by the first row: pressing an empty box selects, pressing a
+  /// filled one clears the whole run.
+  const drag = useRef<boolean | null>(null);
+  /// The row the run started on. It is applied by its own click, not by the
+  /// pointer moving over it, or the toggle would be counted twice.
+  const dragFrom = useRef<number | null>(null);
+  /// A run ends with a click on whatever row the pointer was released over. That
+  /// click is not a decision about that row, so it is swallowed once.
+  const swallowClick = useRef(false);
+  /// The bulk pass in flight: which one, and how far it got.
+  const [bulk, setBulk] = useState<{ kind: "meta" | "lyrics"; done: number; total: number } | null>(
+    null,
+  );
   // Only the newest answer may touch the list: two queries in flight (a fast
   // one for "ba", a slow one for "ban") would otherwise finish out of order and
   // leave the rows of the older filter under the newer word.
@@ -298,6 +313,67 @@ export default function Library() {
     [tracks],
   );
   const pick = useCallback((track: LibraryTrack) => togglePicked(track.id), [togglePicked]);
+
+  /// Pressing the selection strip arms a run; moving over other rows extends it.
+  ///
+  /// The pressed row itself is left to its own click: setting it here as well
+  /// would toggle it right back.
+  const pickStart = useCallback((track: LibraryTrack) => {
+    drag.current = !useApp.getState().picked.has(track.id);
+    dragFrom.current = track.id;
+  }, []);
+  const pickEnter = useCallback(
+    (track: LibraryTrack) => {
+      if (drag.current === null || track.id === dragFrom.current) return;
+      swallowClick.current = true;
+      setPicked(track.id, drag.current);
+    },
+    [setPicked],
+  );
+  /// Answers "yes" exactly once, to the click that ends a drag.
+  const swallowEndClick = useCallback(() => {
+    if (!swallowClick.current) return false;
+    swallowClick.current = false;
+    return true;
+  }, []);
+
+  // A run ends wherever the button is released, including outside the list.
+  useEffect(() => {
+    const release = () => {
+      drag.current = null;
+      dragFrom.current = null;
+    };
+    // A drag that ended over empty space leaves the flag armed, and the next
+    // click anywhere would be swallowed for no reason. The click of a gesture
+    // always lands before the press of the following one, so clearing it here
+    // costs nothing.
+    const rearm = () => {
+      swallowClick.current = false;
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("pointerdown", rearm);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("pointerdown", rearm);
+    };
+  }, []);
+
+  // Escape is the way out of a selection: the same key closes the sheets, and a
+  // list of ticked rows with no obvious way to untick them is a trap.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // A sheet on top closes itself on the same key; clearing the selection
+      // underneath it as well would be a second, invisible action.
+      if (document.querySelector('[role="dialog"]')) return;
+      if (useApp.getState().picked.size === 0) return;
+      clearPicked();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [clearPicked]);
   const openMenu = useCallback(
     (track: LibraryTrack, anchor: { x: number; y: number }) =>
       setMenu({ track, x: anchor.x, y: anchor.y }),
@@ -329,6 +405,58 @@ export default function Library() {
     },
     [t, toast],
   );
+
+  /// Runs one lookup over every ticked row.
+  ///
+  /// Sequential on purpose: both services are rate-limited by the caller's IP,
+  /// and a burst of parallel requests is what gets a client blocked. The pass
+  /// writes into the files as it goes, so an interrupted run keeps what it
+  /// already found.
+  const runBulk = async (kind: "meta" | "lyrics") => {
+    const chosen = tracks.filter((track) => picked.has(track.id));
+    if (!chosen.length) return;
+    setBulk({ kind, done: 0, total: chosen.length });
+    let changed = 0;
+    let failed = 0;
+    try {
+      for (const [index, track] of chosen.entries()) {
+        try {
+          if (kind === "meta") {
+            const proposal = await api.trackMetadataPreview(track.id);
+            if (proposal.diffs.length) {
+              await api.libraryUpdate(track.id, proposal.patch);
+              changed += 1;
+            }
+          } else {
+            const text = await api.lookupLyrics(
+              track.artist,
+              track.title,
+              track.album,
+              track.durationMs,
+            );
+            if (text) {
+              await api.libraryUpdate(track.id, { lyrics: text });
+              changed += 1;
+            }
+          }
+        } catch {
+          failed += 1;
+        }
+        setBulk({ kind, done: index + 1, total: chosen.length });
+      }
+      toast(
+        t(kind === "meta" ? "lib.bulkMetaDone" : "lib.bulkLyricsDone", {
+          count: changed,
+          failed,
+        }),
+        changed ? "success" : "info",
+      );
+      clearPicked();
+      await load();
+    } finally {
+      setBulk(null);
+    }
+  };
 
   /// The actions the menu offers for one row. Everything the row used to do
   /// with a button is here, plus the two panels that had no place in a list.
@@ -471,6 +599,24 @@ export default function Library() {
             <Button
               variant="tonal"
               size="compact"
+              icon="auto_fix_high"
+              disabled={Boolean(bulk) || Boolean(upgradeJob?.running)}
+              onClick={() => void runBulk("meta")}
+            >
+              {t("lib.findMetaPicked")}
+            </Button>
+            <Button
+              variant="tonal"
+              size="compact"
+              icon="subtitles"
+              disabled={Boolean(bulk) || Boolean(upgradeJob?.running)}
+              onClick={() => void runBulk("lyrics")}
+            >
+              {t("lib.findLyricsPicked")}
+            </Button>
+            <Button
+              variant="tonal"
+              size="compact"
               icon="queue_music"
               onClick={() => {
                 const queue = useApp.getState();
@@ -494,6 +640,18 @@ export default function Library() {
             >
               {t("lib.clearPicked")}
             </Button>
+          </div>
+        ) : null}
+
+        {bulk ? (
+          <div className="lib-upgrade animate-in">
+            <Progress value={(bulk.done / bulk.total) * 100} />
+            <span className="md-body-sm muted grow truncate">
+              {t(bulk.kind === "meta" ? "lib.bulkMeta" : "lib.bulkLyrics", {
+                done: bulk.done,
+                total: bulk.total,
+              })}
+            </span>
           </div>
         ) : null}
 
@@ -584,6 +742,9 @@ export default function Library() {
                 onPlay={play}
                 onPause={() => setPaused(!playbackPaused)}
                 onPick={pick}
+                onPickStart={pickStart}
+                onPickEnter={pickEnter}
+                shouldSwallowClick={swallowEndClick}
                 onOpen={setDetails}
                 onMenu={openMenu}
                 onNotice={(track, anchor) => setNotice({ track, x: anchor.x, y: anchor.y })}
@@ -841,6 +1002,9 @@ const LibraryRow = memo(function LibraryRow({
   onPlay,
   onPause,
   onPick,
+  onPickStart,
+  onPickEnter,
+  shouldSwallowClick,
   onOpen,
   onMenu,
   onNotice,
@@ -861,6 +1025,14 @@ const LibraryRow = memo(function LibraryRow({
   onPlay: (track: LibraryTrack) => void;
   onPause: () => void;
   onPick: (track: LibraryTrack) => void;
+  /// Begins a drag run from this row; the value it sets is the opposite of the
+  /// row's current state.
+  onPickStart: (track: LibraryTrack) => void;
+  /// Extends a run that is already in progress over this row.
+  onPickEnter: (track: LibraryTrack) => void;
+  /// True once, for the click that ends a drag: it belongs to the gesture, not
+  /// to the row it landed on.
+  shouldSwallowClick: () => boolean;
   /// Opens the track page, which is what a click on the row does.
   onOpen: (track: LibraryTrack) => void;
   /// Opens the actions menu at the pointer.
@@ -886,10 +1058,16 @@ const LibraryRow = memo(function LibraryRow({
       // The row opens the track page; the checkbox strip, the play button and the
       // action buttons each stop the click and do their own thing.
       onClick={(event) => {
+        // The click that ends a drag belongs to the gesture: opening the track
+        // page because the mouse was released over a row would undo the work.
+        if (shouldSwallowClick()) return;
         // The page grows its cover out of this row's picture.
         rememberCoverFrom(event.currentTarget.querySelector(".lib-cover"));
         onOpen(track);
       }}
+      // A pointer moving over a row during a run ticks it, which is what makes
+      // selecting thirty files one gesture instead of thirty clicks.
+      onPointerEnter={() => onPickEnter(track)}
       // A right click is the actions menu, the way it is in every file list. The
       // webview's own menu (reload, save as) has nothing to do with a track.
       onContextMenu={(event) => {
@@ -904,10 +1082,20 @@ const LibraryRow = memo(function LibraryRow({
           stops on every row. */}
       <span
         className="lib-pick"
-        onClick={(event) => {
+        // The press arms a run; the click on the checkbox below decides the row
+        // that was pressed. Capturing here, before the checkbox sees it, is what
+        // lets the click that ends a drag be swallowed.
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
           event.stopPropagation();
-          onPick(track);
+          onPickStart(track);
         }}
+        onClickCapture={(event) => {
+          if (!shouldSwallowClick()) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onClick={(event) => event.stopPropagation()}
       >
         <Checkbox checked={picked} onChange={() => onPick(track)} label={t("lib.pick")} />
       </span>

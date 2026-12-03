@@ -39,6 +39,10 @@ impl LyricsText {
 const LRCLIB_AGENT: &str = concat!("ym-dl/", env!("CARGO_PKG_VERSION"), " (https://github.com/MrCripe/ym-dl)");
 const LRCLIB_GET: &str = "https://lrclib.net/api/get";
 const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
+/// The second open database. lrclib is the better one — it carries timings — but
+/// it is a community index and misses plenty of Russian releases that this one
+/// has. Its texts are plain, which the caller already handles.
+const OVH: &str = "https://api.lyrics.ovh/v1";
 
 /// Minimum gap between lrclib requests, measured across every download at once.
 ///
@@ -282,7 +286,76 @@ async fn lrclib(http: &reqwest::Client, track: &Track, want_synced: bool) -> Opt
             return Some(text);
         }
     }
-    lrclib_search(http, track, want_synced).await
+    if let Some(text) = lrclib_search(http, track, want_synced).await {
+        return Some(text);
+    }
+    // Only when the timed database has nothing: this one never carries timings,
+    // so asking it first would cost the sync the other source can give.
+    ovh(http, track).await
+}
+
+/// Plain lyrics from the second open database.
+///
+/// It has no search: the URL is the artist and the title, and a miss is a 404.
+/// Anything else that fails is treated the same way — no words is a normal
+/// answer here, not an error worth reporting.
+async fn ovh(http: &reqwest::Client, track: &Track) -> Option<LyricsText> {
+    let artist = track
+        .artists
+        .iter()
+        .map(|artist| artist.name.trim())
+        .find(|name| !name.is_empty())?;
+    let title = track.title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    #[derive(Deserialize, Default)]
+    struct Ovh {
+        #[serde(default)]
+        lyrics: String,
+    }
+    let response = http
+        .get(format!(
+            "{}/{}/{}",
+            OVH,
+            urlencode(artist),
+            urlencode(title)
+        ))
+        .header(reqwest::header::USER_AGENT, LRCLIB_AGENT)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body: Ovh = response.json().await.ok()?;
+    let text = body.lyrics.trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    Some(LyricsText {
+        text,
+        synced: false,
+        source: "lyrics.ovh",
+    })
+}
+
+/// Percent-encoding for one path segment.
+///
+/// A title with a slash or a question mark in it would otherwise change the URL
+/// the request goes to; only the unreserved characters stay as they are.
+fn urlencode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push_str("%20"),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 /// Yandex lyrics for `track_id`, synced when the track has a timed version and
@@ -464,6 +537,15 @@ pub async fn from_open_database(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_cannot_escape_its_path_segment() {
+        // A slash or a question mark in a title would otherwise point the request
+        // at another endpoint entirely.
+        assert_eq!(urlencode("AC/DC"), "AC%2FDC");
+        assert_eq!(urlencode("Who?"), "Who%3F");
+        assert_eq!(urlencode("Хочу перемен"), "%D0%A5%D0%BE%D1%87%D1%83%20%D0%BF%D0%B5%D1%80%D0%B5%D0%BC%D0%B5%D0%BD");
+    }
 
     /// The gate can be pushed into the future by a `Retry-After`. Reading that as
     /// "no wait needed" made the retry fire at once and collect a second 429.

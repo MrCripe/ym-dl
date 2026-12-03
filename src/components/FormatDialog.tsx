@@ -77,6 +77,15 @@ export default function FormatDialog({
     element.setSelectionRange(element.value.length, element.value.length);
   }, []);
 
+  // The field grows to its content: a template that wraps past one line used to
+  // hide the rest behind an inner scrollbar inside the sheet's own.
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${element.scrollHeight}px`;
+  }, [draft]);
+
   /// Inserts a placeholder at the cursor, which is what a chip is for.
   const insert = (tag: string) => {
     const element = field.current;
