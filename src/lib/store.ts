@@ -116,6 +116,8 @@ type State = {
   /// Bumped after the startup scan, so an already open list reloads instead of
   /// showing what the folder held a moment ago.
   libraryRevision: number;
+  /// How many tracks the censorship list holds; 0 until it is loaded.
+  censorCount: number;
   /// How the library list is ordered and narrowed. Kept here because the shell
   /// remounts a page on every switch to replay its entrance animation.
   librarySort: LibrarySort;
@@ -274,6 +276,7 @@ export const useApp = create<State>((set, get) => ({
   upgrade: null,
   libraryTracks: [],
   libraryRevision: 0,
+  censorCount: 0,
   librarySort: "added",
   libraryDescending: true,
   libraryFilter: "",
@@ -429,7 +432,10 @@ export const useApp = create<State>((set, get) => ({
     // launch has to be covered without the user pressing anything.
     if (!scanStarted) {
       scanStarted = true;
-      api.censorRefresh().catch(() => undefined);
+      api
+        .censorRefresh()
+        .then((count) => set({ censorCount: count }))
+        .catch(() => undefined);
       api
         .libraryScan()
         .then(() => set((current) => ({ libraryRevision: current.libraryRevision + 1 })))

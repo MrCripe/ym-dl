@@ -119,6 +119,7 @@ export default function SettingsPage() {
   const resetToken = useApp((state) => state.resetToken);
   const toast = useApp((state) => state.toast);
   const account = useApp((state) => state.account);
+  const censorCount = useApp((state) => state.censorCount);
 
   // Which nav entry is lit. It follows the scroll, so it is state rather than a
   // constant: the user reads it as "where am I", not "where did I click last".
@@ -318,7 +319,13 @@ export default function SettingsPage() {
         <Section id="censor" icon="block" title={t("set.censor")}>
           <Row
             name={t("set.censorBypass")}
-            desc={t("set.censorDesc")}
+            desc={
+              // The size of the list is the one thing that tells the user the
+              // switch has anything to work with.
+              censorCount > 0
+                ? `${t("set.censorDesc")} ${t("set.censorCount", { count: censorCount })}`
+                : t("set.censorDesc")
+            }
             control={
               <Switch
                 checked={draft.bypassCensorship}

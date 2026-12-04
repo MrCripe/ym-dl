@@ -935,7 +935,7 @@
 
 /* --- metadata and lyrics sheets --------------------------------------- */
 
-/* The source dropdown: one line, full width, the same box as a text field. */
+/* The source button: one line, full width, the same box as a text field. */
 .meta-select {
   width: 100%;
   padding: 10px 12px;
@@ -956,6 +956,56 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.meta-dropdown {
+  position: relative;
+}
+
+/* The button that opens the source list, styled like the field it replaces. */
+.meta-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.meta-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  background: var(--surface-high);
+  box-shadow: var(--shadow-2);
+  animation: fade-in var(--dur-short2) var(--ease-standard) both;
+}
+
+.meta-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.meta-menu-item:hover {
+  background: color-mix(in srgb, var(--on-surface) 8%, transparent);
+}
+
+.meta-menu-item.active {
+  color: var(--primary);
 }
 
 .meta-quick {

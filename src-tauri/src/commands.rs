@@ -1096,9 +1096,13 @@ pub async fn library_upgrade_all(
         *slot = Some(control.clone());
     }
     let settings = state.settings();
+    // Read before the job moves into its own task: the state is not reachable
+    // from there.
+    let catalog = state.censor();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        crate::download::upgrade_library(handle.clone(), client, settings, control, entries).await;
+        crate::download::upgrade_library(handle.clone(), client, settings, control, entries, catalog)
+            .await;
         if let Some(state) = handle.try_state::<AppState>() {
             // Slot before flag, same as the download job: a start that slips in
             // between must see `running` still set and be refused cleanly.

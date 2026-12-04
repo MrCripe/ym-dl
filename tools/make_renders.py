@@ -26,15 +26,19 @@ PADDING = 56
 RADIUS = 16
 SHADOW_BLUR = 30
 
-# Desktop pixels left around the window by the capture, in capture coordinates.
-CROP = (0, 0, 1180, 772)
+# The capture is the window alone (1180×780, the frame excluded), so the crop is
+# the whole picture. It used to cut a few pixels of desktop the old capture
+# method left around the window.
+CROP = (0, 0, 1180, 780)
 
 # Boxes holding the signed-in account name, blurred before the card is drawn.
 # Coordinates are relative to the cropped image.
 REDACTIONS = {
-    "main.png": [(952, 100, 1165, 132)],
-    "search.png": [(952, 100, 1165, 132)],
-    "settings.png": [(140, 222, 250, 248)],
+    # The account badge in the top-right corner of the home screen.
+    "main.png": [(948, 100, 1170, 136)],
+    "search.png": [(948, 100, 1170, 136)],
+    # The account login, under the account section of the settings.
+    "settings.png": [(408, 224, 505, 252)],
 }
 
 TOP = (34, 40, 44)

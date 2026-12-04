@@ -50,6 +50,11 @@ pub struct LibraryTrack {
     /// Set when a catalogue search said this file is not there. The quality
     /// pass skips such a row instead of asking again on every run.
     pub yandex_missing: bool,
+    /// The audio came from the community mirror, not from the service. Such a
+    /// file must never be replaced by a catalogue copy: the catalogue one is
+    /// the censored version, and a lossless censored file is worse than the
+    /// clean MP3 that is already there.
+    pub from_mirror: bool,
     pub title: String,
     pub artist: String,
     pub album_artist: String,
@@ -241,6 +246,7 @@ const LATE_COLUMNS: &[(&str, &str)] = &[
     ("lyrics", "TEXT NOT NULL DEFAULT ''"),
     ("explicit", "INTEGER"),
     ("yandex_state", "INTEGER NOT NULL DEFAULT 0"),
+    ("from_mirror", "INTEGER NOT NULL DEFAULT 0"),
     // The last quality measurement, as JSON, and the file size it described. A
     // rewritten file changes its size, which is what invalidates the cache.
     ("quality", "TEXT NOT NULL DEFAULT ''"),
@@ -270,7 +276,7 @@ fn add_missing_columns(connection: &Connection) -> Result<()> {
 const COLUMNS: &str = "id, track_id, isrc, title, artist, album_artist, album, genre, year,
                        track_number, disc_number, duration_ms, codec, bitrate, path,
                        size_bytes, added_at, label, composer, comment, lyrics, explicit,
-                       yandex_state";
+                       yandex_state, from_mirror";
 
 /// The list query, with the lyrics left behind.
 ///
@@ -280,7 +286,7 @@ const COLUMNS: &str = "id, track_id, isrc, title, artist, album_artist, album, g
 const LIST_COLUMNS: &str = "id, track_id, isrc, title, artist, album_artist, album, genre, year,
                        track_number, disc_number, duration_ms, codec, bitrate, path,
                        size_bytes, added_at, label, composer, comment, '' AS lyrics, explicit,
-                       yandex_state";
+                       yandex_state, from_mirror";
 
 fn to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     Ok(LibraryTrack {
@@ -307,6 +313,7 @@ fn to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
         lyrics: row.get(20)?,
         explicit: row.get::<_, Option<i64>>(21)?.map(|value| value != 0),
         yandex_missing: row.get::<_, i64>(22)? != 0,
+        from_mirror: row.get::<_, i64>(23)? != 0,
     })
 }
 
@@ -323,9 +330,9 @@ pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
         "INSERT INTO tracks (track_id, isrc, title, artist, album_artist, album, genre,
                              year, track_number, disc_number, duration_ms, codec, bitrate,
                              path, size_bytes, added_at, label, composer, comment, lyrics,
-                             explicit)
+                             explicit, from_mirror)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21)
+                 ?17, ?18, ?19, ?20, ?21, ?22)
          ON CONFLICT(path) DO UPDATE SET
              -- A scan reads the id out of the file's tags. A file the user linked
              -- by hand but could not be re-downloaded still carries no id in its
@@ -351,7 +358,8 @@ pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
              composer = excluded.composer,
              comment = excluded.comment,
              lyrics = excluded.lyrics,
-             explicit = excluded.explicit",
+             explicit = excluded.explicit,
+             from_mirror = excluded.from_mirror",
         params![
             entry.track_id,
             entry.isrc,
@@ -374,6 +382,7 @@ pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
             entry.comment,
             entry.lyrics,
             entry.explicit.map(i64::from),
+            entry.from_mirror,
         ],
     )?;
     Ok(connection.query_row(
@@ -666,10 +675,16 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
     let connection = connect()?;
     // Only the paths: reading every column of every row loaded lyrics and
     // comments this loop never looks at.
-    let known: std::collections::HashSet<String> = {
-        let mut statement = connection.prepare("SELECT path FROM tracks")?;
-        let paths = statement.query_map([], |row| row.get::<_, String>(0))?;
-        paths.collect::<rusqlite::Result<_>>()?
+    // The path list doubles as the source of the one fact a scan cannot read
+    // from a file: whether its audio came from the community mirror. Without
+    // this the rewrite below would clear that flag on every start, and the
+    // quality pass would hand a clean file back to the censored catalogue.
+    let known: std::collections::HashMap<String, bool> = {
+        let mut statement = connection.prepare("SELECT path, from_mirror FROM tracks")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
     let mut transaction = connection.unchecked_transaction()?;
     let mut pending = 0usize;
@@ -703,9 +718,11 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
             bitrate: metadata.bitrate,
             size_bytes: std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
             path: display.clone(),
+            // Kept from the row: the tags say nothing about the origin.
+            from_mirror: known.get(&display).copied().unwrap_or(false),
             ..Default::default()
         };
-        let existed = known.contains(&display);
+        let existed = known.contains_key(&display);
         if let Err(error) = record_in(&transaction, &entry) {
             failure = Some(error);
             break;
@@ -1074,6 +1091,19 @@ mod tests {
         assert_eq!(report.scanned, SCAN_BATCH + 1);
         assert_eq!(report.added, SCAN_BATCH + 1);
         assert_eq!(list(&music, "added", true, "").unwrap().len(), SCAN_BATCH + 1);
+        // A file replaced from the community mirror keeps that mark across a
+        // rescan: the tags say nothing about where the audio came from, so the
+        // scan has to carry the flag over from the row it is rewriting.
+        let mirrored = list(&music, "added", true, "").unwrap();
+        let mut first_row = mirrored[0].clone();
+        first_row.from_mirror = true;
+        record(&first_row).unwrap();
+        scan(&music).unwrap();
+        assert!(
+            get(first_row.id).unwrap().expect("the row must exist").from_mirror,
+            "a rescan must keep the origin of the audio"
+        );
+
         // The library shows the folder it was pointed at, not every file it ever
         // indexed: a scan of a new folder must not resurrect the old one.
         // A folder that exists but holds none of these rows: an unreachable root

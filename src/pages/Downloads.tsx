@@ -181,7 +181,15 @@ export default function Downloads() {
   const logRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<"job" | "history">("job");
   /// The sheet of problems: one kind (the counters) or one track (a row).
-  const [problems, setProblems] = useState<{ title: string; tracks: TrackState[] } | null>(null);
+  ///
+  /// The kind, not the rows: the job keeps running while the sheet is open, and
+  /// a copied array would show statuses that no longer match the counters under
+  /// it.
+  const [problems, setProblems] = useState<{
+    title: string;
+    kind: TrackState["status"] | "one";
+    track?: TrackState;
+  } | null>(null);
 
   // The history is read when the tab is first opened: most launches never look
   // at it, and the query costs a database round trip.
@@ -193,9 +201,16 @@ export default function Downloads() {
   const failed = useMemo(() => visible.filter((track) => track.status === "failed"), [visible]);
   const skipped = useMemo(() => visible.filter((track) => track.status === "skipped"), [visible]);
   const openOne = useCallback(
-    (track: TrackState) => setProblems({ title: track.title || track.id, tracks: [track] }),
+    (track: TrackState) =>
+      setProblems({ title: track.title || track.id, kind: "one", track }),
     [],
   );
+  /// The rows the open sheet shows: read from the live list, not a copy.
+  const problemRows = useMemo(() => {
+    if (!problems) return [];
+    if (problems.kind === "one") return problems.track ? [problems.track] : [];
+    return visible.filter((track) => track.status === problems.kind);
+  }, [problems, visible]);
   const percent = progress && progress.total > 0 ? (progress.done / progress.total) * 100 : 0;
 
   useEffect(() => {
@@ -443,7 +458,7 @@ export default function Downloads() {
               type="button"
               className="job-stat as-button"
               disabled={!skipped.length}
-              onClick={() => setProblems({ title: t("dl.skippedTitle"), tracks: skipped })}
+              onClick={() => setProblems({ title: t("dl.skippedTitle"), kind: "skipped" })}
             >
               <span
                 className="num count-pop"
@@ -458,7 +473,7 @@ export default function Downloads() {
               type="button"
               className="job-stat as-button"
               disabled={!failed.length}
-              onClick={() => setProblems({ title: t("dl.failedTitle"), tracks: failed })}
+              onClick={() => setProblems({ title: t("dl.failedTitle"), kind: "failed" })}
             >
               <span
                 className="num count-pop"
@@ -527,7 +542,7 @@ export default function Downloads() {
 
       {problems ? (
         <ProblemsSheet
-          tracks={problems.tracks}
+          tracks={problemRows}
           title={problems.title}
           onClose={() => setProblems(null)}
         />

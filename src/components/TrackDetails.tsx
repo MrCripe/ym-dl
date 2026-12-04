@@ -5,6 +5,7 @@ import { useLang, useT } from "../lib/i18n";
 import { growFrom, rememberCoverFrom, takeCover } from "../lib/flip";
 import { Badge, Button, Icon, IconButton } from "./ui";
 import LyricsView from "./LyricsView";
+import LyricsPicker from "./LyricsPicker";
 
 /// Field label keys, in the order the card lists them.
 const FIELDS: { key: keyof LibraryTrack; label: string }[] = [
@@ -17,11 +18,6 @@ const FIELDS: { key: keyof LibraryTrack; label: string }[] = [
   { key: "composer", label: "meta.fieldComposer" },
   { key: "comment", label: "meta.fieldComment" },
 ];
-
-/// Whether a lyric text carries `[mm:ss]` timings.
-function timed(text: string): boolean {
-  return /\[\d{1,2}:\d{2}/.test(text);
-}
 
 /**
  * The page a click on a library row opens.
@@ -55,13 +51,11 @@ export default function TrackDetails({
 }) {
   const t = useT();
   const lang = useLang();
-  const toast = useApp((state) => state.toast);
   const playing = useApp((state) => state.playing);
   const paused = useApp((state) => state.paused);
   const setPaused = useApp((state) => state.setPaused);
   const [cover, setCover] = useState<string | null>(null);
   const [lyrics, setLyrics] = useState("");
-  const [lyricsBusy, setLyricsBusy] = useState(false);
   const [report, setReport] = useState<QualityReport | null>(null);
   const [measureError, setMeasureError] = useState("");
   const [measuring, setMeasuring] = useState(false);
@@ -127,31 +121,9 @@ export default function TrackDetails({
     void measure(false);
   }, [measure]);
 
-  /// Asks the catalogues for the words and writes them into the file.
-  const findLyrics = async () => {
-    setLyricsBusy(true);
-    try {
-      const found = await api.lookupLyrics(track.artist, track.title, track.album, track.durationMs);
-      if (!found) {
-        toast(t("lib.lyricsNothing"), "info");
-        return;
-      }
-      // A plain text never replaces a timed one: the file would lose the sync
-      // the player reads. The lookup asks for the timed version first.
-      if (timed(lyrics) && !timed(found)) {
-        toast(t("lib.lyricsKeepTimed"), "info");
-        return;
-      }
-      await api.libraryUpdate(track.id, { lyrics: found });
-      setLyrics(found);
-      toast(t("lib.lyricsFound"), "success");
-      onChanged();
-    } catch (error) {
-      toast(String((error as Error).message), "error");
-    } finally {
-      setLyricsBusy(false);
-    }
-  };
+  /// Opens the picker: several sources offer different texts, and choosing is
+  /// the point. The old button silently wrote whatever answered first.
+  const [pickingLyrics, setPickingLyrics] = useState(false);
 
   const isPlaying = playing?.id === track.id;
   const toggle = () => {
@@ -227,8 +199,7 @@ export default function TrackDetails({
               icon="subtitles"
               label={t("details.findLyrics")}
               variant="tonal"
-              disabled={lyricsBusy}
-              onClick={() => void findLyrics()}
+              onClick={() => setPickingLyrics(true)}
             />
           </div>
         </div>
@@ -339,6 +310,20 @@ export default function TrackDetails({
           </>
         ) : null}
       </section>
+
+      {pickingLyrics ? (
+        <LyricsPicker
+          track={track}
+          onClose={() => setPickingLyrics(false)}
+          onPicked={async () => {
+            // The page shows the words it read at open; a written text has to
+            // come back from the file, or the card keeps the old one.
+            const fresh = await api.libraryLyrics(track.id).catch(() => null);
+            if (fresh) setLyrics(fresh);
+            onChanged();
+          }}
+        />
+      ) : null}
 
       {unmatched ? (
         <button type="button" className="details-match" onClick={() => onMatch(track)}>

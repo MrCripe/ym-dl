@@ -461,7 +461,7 @@ impl Shared {
         let final_bitrate = if final_codec == "MP3" { 320 } else { info.bitrate };
         // The registry is what the library screen reads and what stops the same
         // track from being downloaded again after a template change.
-        self.remember(track, &final_path, final_codec, final_bitrate);
+        self.remember(track, &final_path, final_codec, final_bitrate, false);
 
         let label = if final_bitrate > 0 {
             format!("{final_codec} {final_bitrate} kbps")
@@ -548,7 +548,7 @@ impl Shared {
         }
         // The bitrate is unknown: the mirror does not describe its files, and a
         // made-up number would be a lie the quality pass acts on.
-        self.remember(track, &final_path, codec, 0);
+        self.remember(track, &final_path, codec, 0, true);
         self.settle(
             index,
             "ok",
@@ -597,7 +597,16 @@ impl Shared {
     ///
     /// Failure here is logged rather than failing the track: the audio is on disk
     /// and playable, and `scan` can rebuild the row later.
-    fn remember(&self, track: &Track, path: &Path, codec: &str, bitrate: u32) {
+    fn remember(
+        &self,
+        track: &Track,
+        path: &Path,
+        codec: &str,
+        bitrate: u32,
+        // The audio came from the community mirror, so the quality pass must
+        // never hand it back to the censored catalogue copy.
+        from_mirror: bool,
+    ) {
         let item = api::track_item(track);
         let album = track.albums.first();
         let position = album.and_then(|album| album.track_position.as_ref());
@@ -626,6 +635,7 @@ impl Shared {
             bitrate,
             path: path.display().to_string(),
             size_bytes: std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+            from_mirror,
             ..Default::default()
         };
         if let Err(error) = crate::library::record(&entry) {
@@ -823,6 +833,9 @@ fn container_of(bytes: &[u8]) -> (&'static str, &'static str) {
         [0xFF, 0xFB, ..] | [0xFF, 0xF3, ..] | [0xFF, 0xF2, ..] | [b'I', b'D', b'3', ..] => {
             ("MP3", "MP3")
         }
+        // ADTS is a bare AAC stream, not an MP3: naming it `.mp3` would hand the
+        // player a file whose extension lies about its contents.
+        [0xFF, 0xF1, ..] | [0xFF, 0xF9, ..] => ("MP4", "AAC"),
         _ => ("MP3", "MP3"),
     }
 }
@@ -927,6 +940,16 @@ pub async fn upgrade_track(
         anyhow::bail!("обновление остановлено");
     }
     if let Some(url) = mirror {
+        // Already replaced from the mirror: the catalogue copy is the censored
+        // one, so there is nothing better to fetch and re-downloading the same
+        // file on every press would be pure churn.
+        if entry.from_mirror {
+            return Ok(UpgradeOutcome {
+                status: "best".into(),
+                detail: "уже без цензуры".into(),
+                path: None,
+            });
+        }
         return replace_from_mirror(client, settings, entry, control, url).await;
     }
     let info = client.download_info(&entry.track_id, wanted).await?;
@@ -986,6 +1009,11 @@ pub async fn upgrade_track(
     }
     if settings.embed_cover {
         payload.cover = cover_bytes(client, settings, &track).await;
+    }
+    // A cover the user set by hand is not in the catalogue: dropping it here
+    // would lose it, because the old file is deleted once the new one lands.
+    if payload.cover.is_none() {
+        payload.cover = crate::audio::read_cover(&old_path);
     }
 
     // The new audio is staged beside the old file and moved into place only once
@@ -1196,6 +1224,18 @@ async fn replace_from_mirror(
     if !previous.lyrics.is_empty() {
         payload.lyrics = Some(previous.lyrics);
     }
+    // The picture has to survive the replacement: the payload above starts with
+    // none, and a cover the user picked would be lost with the old file. The
+    // catalogue copy is preferred when there is one, the file's own otherwise.
+    if settings.embed_cover {
+        payload.cover = match track.as_ref() {
+            Some(track) => cover_bytes(client, settings, track).await,
+            None => crate::audio::read_cover(&old_path),
+        };
+        if payload.cover.is_none() {
+            payload.cover = crate::audio::read_cover(&old_path);
+        }
+    }
 
     let staged = audio::part_path(&final_path);
     tokio::fs::write(&staged, &body).await?;
@@ -1206,6 +1246,28 @@ async fn replace_from_mirror(
     if let Err(error) = std::fs::rename(&staged, &final_path) {
         let _ = std::fs::remove_file(&staged);
         return Err(error.into());
+    }
+    // "MP3 320" is a format choice, not an extra copy: the same rule the normal
+    // download and the catalogue upgrade follow. Without it a user on that
+    // setting would get AAC from the mirror.
+    let mut final_path = final_path;
+    let mut final_codec = codec;
+    if settings.quality == 2 && final_path.extension().and_then(|ext| ext.to_str()) != Some("mp3") {
+        let target = final_path.with_extension("mp3");
+        let source = final_path.clone();
+        let target_for_job = target.clone();
+        let encoded = tauri::async_runtime::spawn_blocking(move || {
+            crate::transcode::encode_mp3(&source, &target_for_job)
+        })
+        .await;
+        if let Ok(Ok(_)) = encoded {
+            let _ = std::fs::remove_file(&final_path);
+            if let Err(error) = tokio::task::block_in_place(|| audio::write_tags(&target, &payload)) {
+                crate::startup_log::write(&format!("[warn] теги не записались в MP3: {error:#}"));
+            }
+            final_path = target;
+            final_codec = "MP3";
+        }
     }
     if !same_path(&final_path, &old_path) {
         let _ = std::fs::remove_file(&old_path);
@@ -1227,15 +1289,17 @@ async fn replace_from_mirror(
         track_number: entry.track_number,
         disc_number: entry.disc_number,
         duration_ms: entry.duration_ms,
-        codec: codec.to_string(),
-        bitrate: 0,
+        codec: final_codec.to_string(),
+        bitrate: if final_codec == "MP3" { 320 } else { 0 },
         path: final_path.display().to_string(),
         size_bytes: std::fs::metadata(&final_path).map(|meta| meta.len()).unwrap_or(0),
+        // This is the whole point of the pass: the file is now the clean copy.
+        from_mirror: true,
         ..Default::default()
     })?;
     Ok(UpgradeOutcome {
         status: "upgraded".into(),
-        detail: format!("{codec} · без цензуры"),
+        detail: format!("{final_codec} · без цензуры"),
         path: Some(final_path.display().to_string()),
     })
 }
@@ -1286,6 +1350,9 @@ pub async fn upgrade_library(
     settings: Settings,
     control: JobControl,
     entries: Vec<crate::library::LibraryTrack>,
+    // The community list, so a censored file is replaced by the clean copy
+    // instead of by the catalogue's censored lossless one.
+    censor: Option<crate::censor::Catalog>,
 ) {
     // Files the user already said the catalogue does not have are not checked
     // again: the answer would be the same and the question is annoying.
@@ -1308,6 +1375,14 @@ pub async fn upgrade_library(
         let _ = app.emit(EVENT_UPGRADE, progress.clone());
         // Counted without a request: a library of FLAC would otherwise pay one
         // network round trip per track to be told what the codec already says.
+        // Already the clean copy: the catalogue holds the censored version of
+        // this track, so re-downloading it would put the beeps back.
+        if entry.from_mirror {
+            progress.best += 1;
+            progress.done += 1;
+            let _ = app.emit(EVENT_UPGRADE, progress.clone());
+            continue;
+        }
         // This comes before the id check on purpose: a lossless file has nothing
         // to improve, so it is neither asked about nor counted as a failure.
         if is_lossless(&entry.codec) {
@@ -1329,11 +1404,14 @@ pub async fn upgrade_library(
             let _ = app.emit(EVENT_UPGRADE, progress.clone());
             continue;
         }
-        // No mirror here on purpose: the list says nothing about which file on
-        // disk already came from it, so a bulk pass over a library of censored
-        // tracks would re-download every one of them on every run. The
-        // single-track button is where a censored file gets replaced.
-        match upgrade_track(&client, &settings, entry, &control, None).await {
+        // A track the community list has is replaced from there: the catalogue
+        // version of it is the censored one. Files already replaced are skipped
+        // above, so this does not re-download them on every pass.
+        let mirror = censor
+            .as_ref()
+            .filter(|_| settings.bypass_censorship)
+            .and_then(|catalog| catalog.lookup(&entry.track_id).map(str::to_string));
+        match upgrade_track(&client, &settings, entry, &control, mirror.as_deref()).await {
             Ok(outcome) if outcome.status == "upgraded" => progress.upgraded += 1,
             // "best" means the service has nothing better, which is not a failure.
             Ok(_) => progress.best += 1,

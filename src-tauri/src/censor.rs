@@ -59,15 +59,27 @@ pub async fn load(http: &reqwest::Client, refresh: bool) -> Result<Catalog> {
         }
     }
     match fetch(http).await {
-        Ok(text) => {
-            let catalog = parse(&text)?;
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
+        Ok(text) => match parse(&text) {
+            Ok(catalog) => {
+                // Written through a temporary file and renamed: a run killed
+                // mid-write would otherwise leave half a JSON behind, and the
+                // next start would treat that as "no cache" at best.
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let temp = path.with_extension("json.part");
+                if std::fs::write(&temp, &text).is_ok() {
+                    let _ = std::fs::rename(&temp, &path);
+                }
+                Ok(catalog)
             }
-            // A failed write only means the next run asks again.
-            let _ = std::fs::write(&path, &text);
-            Ok(catalog)
-        }
+            // The answer arrived but is unusable: yesterday's list still covers
+            // most of what the user has, which beats failing outright.
+            Err(error) => match cached.as_deref().map(parse) {
+                Some(Ok(catalog)) => Ok(catalog),
+                _ => Err(error),
+            },
+        },
         Err(error) => match cached.as_deref().map(parse) {
             Some(Ok(catalog)) => Ok(catalog),
             _ => Err(error),

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type LibraryTrack, type MetadataProposal } from "../lib/api";
 import { useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
-import { Button, IconButton, Modal } from "./ui";
+import { Button, Icon, IconButton, Modal } from "./ui";
 import CoverField from "./CoverField";
 
 /// The fields the lookup can fill, in the order the chips are laid out.
@@ -21,7 +21,8 @@ const FIELDS: { key: string; label: string }[] = [
   { key: "isrc", label: "meta.fieldIsrc" },
   { key: "label", label: "meta.fieldLabel" },
   { key: "composer", label: "meta.fieldComposer" },
-  { key: "comment", label: "meta.fieldComment" },
+  // No "comment" chip: no catalogue fills that field, so a switch for it would
+  // do nothing. The tag editor still edits it by hand.
   { key: "explicit", label: "meta.fieldExplicit" },
 ];
 
@@ -55,6 +56,9 @@ export default function MetadataSheet({
   const t = useT();
   const toast = useApp((state) => state.toast);
   const [source, setSource] = useState("");
+  /// Whether the source list is open.
+  const [openSource, setOpenSource] = useState(false);
+  const dropdown = useRef<HTMLDivElement>(null);
   // Every field that could be filled starts picked: the common case is "fill
   // whatever you can find".
   const [picked, setPicked] = useState<Set<string>>(() => new Set(FIELDS.map((f) => f.key)));
@@ -86,17 +90,24 @@ export default function MetadataSheet({
     return set;
   }, [track]);
 
+  // Only the newest lookup may paint: switching the source while one is still
+  // running would otherwise let the older answer land on top of the newer one.
+  const sequence = useRef(0);
   const run = useCallback(
     async (chosenSource: string) => {
+      const mine = ++sequence.current;
       setBusy(true);
       setError("");
       try {
-        setProposal(await api.trackMetadataPreview(track.id, chosenSource));
+        const answer = await api.trackMetadataPreview(track.id, chosenSource);
+        if (mine === sequence.current) setProposal(answer);
       } catch (failure) {
-        setError(String((failure as Error).message));
-        setProposal(null);
+        if (mine === sequence.current) {
+          setError(String((failure as Error).message));
+          setProposal(null);
+        }
       } finally {
-        setBusy(false);
+        if (mine === sequence.current) setBusy(false);
       }
     },
     [track.id],
@@ -107,6 +118,29 @@ export default function MetadataSheet({
   useEffect(() => {
     void run("");
   }, [run]);
+
+  // The source list closes on a click outside it and on Escape, like every
+  // other menu in the app: a list that only closes by picking an item or by
+  // reopening the same button is a trap. Escape is handled here, before the
+  // sheet's own handler, so it closes the list rather than the whole sheet.
+  useEffect(() => {
+    if (!openSource) return;
+    const onDown = (event: MouseEvent) => {
+      if (!dropdown.current?.contains(event.target as Node)) setOpenSource(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpenSource(false);
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [openSource]);
 
   /// Only the rows the user kept ticked are offered for writing.
   const visible = useMemo(
@@ -153,28 +187,49 @@ export default function MetadataSheet({
         <p className="lib-hint">{[track.title, track.artist].filter(Boolean).join(" · ")}</p>
 
         <div className="meta-source">
-          <label className="format-label" htmlFor="meta-source">
-            {t("meta.sourceLabel")}
-          </label>
-          <select
-            id="meta-source"
-            className="meta-select"
-            value={source}
-            disabled={busy}
-            onChange={(event) => {
-              const next = event.target.value;
-              setSource(next);
-              // The list belongs to the source that produced it: keeping the old
-              // rows under a new source name would be a lie.
-              void run(next);
-            }}
-          >
-            {SOURCES.map((item) => (
-              <option key={item.id} value={item.id}>
-                {t(item.label)}
-              </option>
-            ))}
-          </select>
+          <span className="format-label">{t("meta.sourceLabel")}</span>
+          {/* A list drawn by the app, not a native <select>: the webview's own
+              popup ignores the sheet's styling and, in this window, opened
+              behind it. This one is a button and a list, like every other menu
+              in the app. */}
+          <div className="meta-dropdown" ref={dropdown}>
+            <button
+              type="button"
+              className="meta-select"
+              aria-haspopup="listbox"
+              aria-expanded={openSource}
+              onClick={() => setOpenSource((open) => !open)}
+            >
+              <span className="grow truncate">
+                {t(SOURCES.find((item) => item.id === source)?.label ?? SOURCES[0].label)}
+              </span>
+              <Icon name={openSource ? "arrow_upward" : "arrow_downward"} size={18} />
+            </button>
+            {openSource ? (
+              <div className="meta-menu" role="listbox">
+                {SOURCES.map((item) => (
+                  <button
+                    key={item.id || "auto"}
+                    type="button"
+                    role="option"
+                    aria-selected={item.id === source}
+                    className={"meta-menu-item" + (item.id === source ? " active" : "")}
+                    onClick={() => {
+                      setOpenSource(false);
+                      if (item.id === source) return;
+                      setSource(item.id);
+                      // The list belongs to the source that produced it: keeping
+                      // the old rows under a new source name would be a lie.
+                      void run(item.id);
+                    }}
+                  >
+                    <span className="grow truncate">{t(item.label)}</span>
+                    {item.id === source ? <Icon name="check" size={18} /> : null}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div className="meta-quick">

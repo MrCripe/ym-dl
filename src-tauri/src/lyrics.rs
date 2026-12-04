@@ -491,11 +491,19 @@ pub async fn candidates(
             _ => None,
         }
     };
+    // A source that hangs must not hold the list: the picker would sit empty
+    // while the others already answered.
+    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
     let (catalogue, exact, plain, searched) = tokio::join!(
-        yandex_fut,
-        lrclib_get(http, track),
-        ovh(http, track),
-        lrclib_search(http, track, true),
+        async { tokio::time::timeout(DEADLINE, yandex_fut).await.ok().flatten() },
+        async { tokio::time::timeout(DEADLINE, lrclib_get(http, track)).await.ok().flatten() },
+        async { tokio::time::timeout(DEADLINE, ovh(http, track)).await.ok().flatten() },
+        async {
+            tokio::time::timeout(DEADLINE, lrclib_search(http, track, true))
+                .await
+                .ok()
+                .flatten()
+        },
     );
     // Every source the picker asked is listed, including the ones that came back
     // empty: a row that says "not found" tells the user the app looked, which a
@@ -512,7 +520,11 @@ pub async fn candidates(
             out.push(LyricsCandidate::missing(source));
         }
     };
-    push("Яндекс", catalogue);
+    // Without a token the catalogue was never asked: a row saying "not found"
+    // would be a lie about a request that never happened.
+    if client.is_some() {
+        push("Яндекс", catalogue);
+    }
     push(
         "LRCLIB",
         exact.and_then(|record| record.into_text(true)),

@@ -126,10 +126,15 @@ async fn get<T: serde::de::DeserializeOwned>(
     url: &str,
     query: &[(&str, String)],
 ) -> Result<Option<T>> {
+    // A catalogue that answers in under a second normally must not hold the
+    // whole lookup for the client's fifteen-second timeout: one blocked host is
+    // common (Deezer resets connections from some networks), and the sheet used
+    // to sit on "ищу" until the slowest source gave up.
     let response = http
         .get(url)
         .query(query)
         .header(reqwest::header::USER_AGENT, AGENT)
+        .timeout(Duration::from_secs(6))
         .send()
         .await
         .with_context(|| format!("запрос к {url} не прошёл"))?;
@@ -494,24 +499,39 @@ pub async fn suggest(
     let ask_mb = only.is_empty() || only == "musicbrainz";
     let ask_dz = only.is_empty() || only == "deezer";
     let ask_it = only.is_empty() || only == "apple";
+    // Each source gets its own deadline. The client-wide timeout is fifteen
+    // seconds, and a catalogue that hangs on one query held the whole answer for
+    // that long: the sheet sat on "ищу" while two of the three had already
+    // replied. Six seconds is far beyond a normal answer and still short enough
+    // that a dead source costs a glance, not a wait.
+    const DEADLINE: Duration = Duration::from_secs(6);
     let (mb, dz, it) = tokio::join!(
         async {
             if ask_mb {
-                musicbrainz(http, artist, title).await.ok()
+                tokio::time::timeout(DEADLINE, musicbrainz(http, artist, title))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             } else {
                 None
             }
         },
         async {
             if ask_dz {
-                deezer(http, artist, title).await.ok()
+                tokio::time::timeout(DEADLINE, deezer(http, artist, title))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             } else {
                 None
             }
         },
         async {
             if ask_it {
-                itunes(http, artist, title).await.ok()
+                tokio::time::timeout(DEADLINE, itunes(http, artist, title))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             } else {
                 None
             }

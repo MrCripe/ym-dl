@@ -373,11 +373,19 @@ export default function Library() {
         dragged.current = false;
       }, 0);
     };
+    // A button released over another window never sends this one a pointerup:
+    // the run would stay armed and every later hover would keep changing the
+    // selection with nothing held. A move without a pressed button ends it.
+    const onMove = (event: PointerEvent) => {
+      if (event.buttons === 0) release();
+    };
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
+    window.addEventListener("pointermove", onMove);
     return () => {
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
+      window.removeEventListener("pointermove", onMove);
     };
   }, []);
 
