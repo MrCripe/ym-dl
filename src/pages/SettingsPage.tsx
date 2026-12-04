@@ -12,6 +12,7 @@ import { Badge, Button, Icon, Segmented, Slider, Switch, TextField } from "../co
 /// entry follows the scroll, and two different orders make the highlight jump.
 const NAV: { id: string; icon: string; label: string }[] = [
   { id: "account", icon: "person", label: "set.account" },
+  { id: "censor", icon: "block", label: "set.censor" },
   { id: "files", icon: "folder", label: "set.files" },
   { id: "layout", icon: "queue_music", label: "set.layout" },
   { id: "tags", icon: "subtitles", label: "set.tags" },
@@ -285,6 +286,20 @@ export default function SettingsPage() {
               >
                 {t("set.check")}
               </Button>
+            }
+          />
+        </Section>
+
+        <Section id="censor" icon="block" title={t("set.censor")}>
+          <Row
+            name={t("set.censorBypass")}
+            desc={t("set.censorDesc")}
+            control={
+              <Switch
+                checked={draft.bypassCensorship}
+                label={t("set.censorBypass")}
+                onChange={(value) => patch({ bypassCensorship: value })}
+              />
             }
           />
         </Section>

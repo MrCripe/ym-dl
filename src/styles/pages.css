@@ -453,6 +453,76 @@
   margin-top: 6px;
 }
 
+/* A failed or skipped row carries a reason behind a click: the whole row is the
+   button, and the trailing icon says so. */
+.download-row.clickable {
+  cursor: pointer;
+}
+
+.download-row.clickable:hover {
+  background: var(--surface-container);
+}
+
+.download-row.clickable:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+/* The counters double as buttons: "3 failed" is useless without the names. */
+.job-stat.as-button {
+  border: none;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.job-stat.as-button:disabled {
+  cursor: default;
+}
+
+.job-stat.as-button:not(:disabled):hover .cap {
+  color: var(--on-surface);
+}
+
+.job-stat.as-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+
+/* One line per track in the problems sheet: the reason is never cut off. */
+.problem-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-container);
+}
+
+.problem-reason {
+  color: var(--on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.problem-reason.failed {
+  color: var(--error);
+}
+
+.problem-reason.skipped {
+  color: var(--warning);
+}
+
+.problem-path {
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+}
+
+
 .spin {
   animation: spin 1s linear infinite;
 }

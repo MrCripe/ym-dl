@@ -3,7 +3,7 @@ import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, type SearchResults } from "../lib/api";
 import { linksIn, useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
-import { Badge, Button, Checkbox, Icon, IconButton, Switch, TextField } from "../components/ui";
+import { Badge, Button, Checkbox, Icon, IconButton, TextField } from "../components/ui";
 
 /**
  * Search results, laid out the way the reference client does it: the top tracks
@@ -121,7 +121,6 @@ export default function Home() {
   const downloading = useApp((state) => state.downloading);
   const settings = useApp((state) => state.settings);
   const account = useApp((state) => state.account);
-  const patchSettings = useApp((state) => state.patchSettings);
   // Blocked tracks are normally unselectable: the catalogue will not serve
   // them. With the bypass on they are ordinary rows, fetched from a mirror.
   const bypass = useApp(
@@ -418,20 +417,6 @@ export default function Home() {
               {t("home.likes")}
             </Button>
             <span className="md-body-sm muted">{t("home.likesHint")}</span>
-          </div>
-
-          {/* Blocked tracks stay selectable here: the choice belongs to the
-              user, and the switch is the only place it is made. */}
-          <div className="quick-row">
-            <Switch
-              checked={bypass}
-              label={t("home.censor")}
-              onChange={(value) => patchSettings({ bypassCensorship: value })}
-            />
-            <div className="stack">
-              <span className="md-body-sm">{t("home.censor")}</span>
-              <span className="md-body-sm muted">{t("home.censorHint")}</span>
-            </div>
           </div>
 
         </div>

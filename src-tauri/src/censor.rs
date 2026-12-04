@@ -23,6 +23,7 @@ struct ListPayload {
     tracks: HashMap<String, String>,
 }
 
+#[derive(Clone, Default)]
 pub struct Catalog {
     tracks: HashMap<String, String>,
 }
@@ -42,13 +43,18 @@ impl Catalog {
 ///
 /// A cached copy is used when the network fails: an offline run should keep
 /// working with yesterday's list rather than fail every blocked track.
-pub async fn load(http: &reqwest::Client) -> Result<Catalog> {
+///
+/// `refresh` skips the cache: the app asks for a fresh list on every start, so a
+/// track the catalogue censored yesterday is already covered today.
+pub async fn load(http: &reqwest::Client, refresh: bool) -> Result<Catalog> {
     let path = cache_path();
     let cached = std::fs::read_to_string(&path).ok();
-    if let Some(text) = cached.as_deref() {
-        if fresh(&path) {
-            if let Ok(catalog) = parse(text) {
-                return Ok(catalog);
+    if !refresh {
+        if let Some(text) = cached.as_deref() {
+            if fresh(&path) {
+                if let Ok(catalog) = parse(text) {
+                    return Ok(catalog);
+                }
             }
         }
     }

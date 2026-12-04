@@ -398,10 +398,13 @@ export default function PlayerBar() {
             <Icon name="music_note" size={18} />
           )}
         </button>
+        {/* The glyph changes with the mode, not just its colour: a button that
+            looks the same in both states is a button nobody can read. */}
         <IconButton
           icon="shuffle"
           label={shuffle ? t("player.shuffleOff") : t("player.shuffleOn")}
           size="small"
+          filled={shuffle}
           variant={shuffle ? "tonal" : "standard"}
           onClick={toggleShuffle}
         />

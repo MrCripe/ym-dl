@@ -205,6 +205,7 @@ pub fn run() {
             commands::resolve_source,
             commands::search_music,
             commands::load_likes,
+            commands::censor_refresh,
             commands::start_download,
             commands::stop_download,            commands::pause_download,
             commands::history,

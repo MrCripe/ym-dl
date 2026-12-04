@@ -424,10 +424,12 @@ export const useApp = create<State>((set, get) => ({
     // moved by hand — and a list that disagrees with the disk is worse than a
     // slow start. Silent on purpose: a toast on every launch is noise, and the
     // numbers are one click away in the library header.
-    // Once per launch: init runs twice under StrictMode, and a second walk of the
-    // folder would race the first.
+    // The list of censored and blocked tracks is rebuilt on every start: the
+    // catalogue adds entries every few days, and a track censored since the last
+    // launch has to be covered without the user pressing anything.
     if (!scanStarted) {
       scanStarted = true;
+      api.censorRefresh().catch(() => undefined);
       api
         .libraryScan()
         .then(() => set((current) => ({ libraryRevision: current.libraryRevision + 1 })))

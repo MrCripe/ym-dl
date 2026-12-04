@@ -20,6 +20,10 @@ pub struct AppState {
     /// Deezer and iTunes. The Yandex client refuses to exist without a token,
     /// and the tag editor has to work before anyone signs in.
     external: reqwest::Client,
+    /// The list of censored and blocked tracks, loaded once at startup. A
+    /// download job reads it from here instead of fetching it again, and the
+    /// switch on the home screen shows how many tracks it covers.
+    censor: Mutex<Option<crate::censor::Catalog>>,
 }
 
 impl AppState {
@@ -42,6 +46,21 @@ impl AppState {
             job: Mutex::new(None),
             running: AtomicBool::new(false),
             external,
+            censor: Mutex::new(None),
+        }
+    }
+
+    /// The track list, when it has already been loaded.
+    pub fn censor(&self) -> Option<crate::censor::Catalog> {
+        self.censor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_censor(&self, catalog: crate::censor::Catalog) {
+        if let Ok(mut slot) = self.censor.lock() {
+            *slot = Some(catalog);
         }
     }
 
@@ -358,6 +377,20 @@ pub async fn search_music(
         .map_err(|error| format!("{error:#}"))
 }
 
+/// Refreshes the list of censored and blocked tracks and returns its size.
+///
+/// Called on every start: the list grows every few days, and a track censored
+/// since the last launch has to be covered without the user pressing anything.
+#[tauri::command]
+pub async fn censor_refresh(state: State<'_, AppState>) -> Result<usize, String> {
+    let catalog = crate::censor::load(state.external(), true)
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let count = catalog.len();
+    state.set_censor(catalog);
+    Ok(count)
+}
+
 #[tauri::command]
 pub async fn load_likes(state: State<'_, AppState>) -> Result<SourceInfo, String> {
     let client = state.client().map_err(|error| format!("{error:#}"))?;
@@ -397,9 +430,12 @@ pub fn start_download(
         *slot = Some(control.clone());
     }
     let settings = state.settings();
+    // The list the startup refresh filled. Read here, before the job moves into
+    // its own task: the state is not reachable from there.
+    let catalog = state.censor();
     let running = app.clone();
     tauri::async_runtime::spawn(async move {
-        let job = Job::new(app.clone(), client, settings, control, batches);
+        let job = Job::new(app.clone(), client, settings, control, batches, catalog);
         if let Err(error) = job.run().await {
             let _ = tauri::Emitter::emit(
                 &app,
@@ -853,9 +889,21 @@ pub async fn library_upgrade(
     if let Ok(mut slot) = state.job.lock() {
         *slot = Some(control.clone());
     }
-    let outcome = crate::download::upgrade_track(&client, &settings, &entry, &control)
-        .await
-        .map_err(|error| format!("{error:#}"));
+    // The community copy, when the switch is on and the list has this track:
+    // a censored FLAC is worth less than an uncensored MP3.
+    let mirror = state
+        .censor()
+        .filter(|_| settings.bypass_censorship)
+        .and_then(|catalog| catalog.lookup(&entry.track_id).map(str::to_string));
+    let outcome = crate::download::upgrade_track(
+        &client,
+        &settings,
+        &entry,
+        &control,
+        mirror.as_deref(),
+    )
+    .await
+    .map_err(|error| format!("{error:#}"));
     if let Ok(mut slot) = state.job.lock() {
         *slot = None;
     }

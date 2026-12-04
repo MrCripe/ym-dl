@@ -1,8 +1,8 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../lib/store";
 import { useT, useLang } from "../lib/i18n";
 import type { TrackState } from "../lib/api";
-import { Badge, Button, Icon, Progress } from "../components/ui";
+import { Badge, Button, Icon, Modal, Progress } from "../components/ui";
 
 const STATUS_ICON: Record<TrackState["status"], { icon: string; spin?: boolean }> = {
   pending: { icon: "schedule" },
@@ -34,10 +34,22 @@ function formatBytes(value: number, lang: "ru" | "en"): string {
  * skips the render. The row must therefore take no props it builds per render —
  * a callback or a fresh object from the parent would defeat memo.
  */
-const DownloadRow = memo(function DownloadRow({ track }: { track: TrackState }) {
+/// Statuses the user may want explained: the row opens the reason on a click.
+const PROBLEM: ReadonlySet<TrackState["status"]> = new Set(["failed", "skipped", "cancelled"]);
+
+const DownloadRow = memo(function DownloadRow({
+  track,
+  onOpen,
+}: {
+  track: TrackState;
+  /// Called with the row that was clicked, for the ones that carry a reason.
+  /// Stable, so the memo above still skips unchanged rows.
+  onOpen: (track: TrackState) => void;
+}) {
   const t = useT();
   const lang = useLang();
   const state = STATUS_ICON[track.status] ?? STATUS_ICON.pending;
+  const problem = PROBLEM.has(track.status);
   const bytes =
     track.status === "downloading" && track.totalBytes > 0
       ? (track.doneBytes / track.totalBytes) * 100
@@ -45,7 +57,24 @@ const DownloadRow = memo(function DownloadRow({ track }: { track: TrackState }) 
         ? 100
         : 0;
   return (
-    <div className={`download-row ${track.status}`}>
+    <div
+      className={`download-row ${track.status}` + (problem ? " clickable" : "")}
+      // A failed or skipped row is a question: "why this one". The whole row is
+      // the answer button, because the reason does not fit on the line.
+      onClick={problem ? () => onOpen(track) : undefined}
+      role={problem ? "button" : undefined}
+      tabIndex={problem ? 0 : undefined}
+      onKeyDown={
+        problem
+          ? (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                onOpen(track);
+              }
+            }
+          : undefined
+      }
+    >
       <span className="state-icon">
         <Icon
           name={state.icon}
@@ -69,9 +98,68 @@ const DownloadRow = memo(function DownloadRow({ track }: { track: TrackState }) 
         ) : null}
       </div>
       <span className="md-body-sm muted">{t(`dl.status.${track.status}`)}</span>
+      {problem ? <Icon name="info" /> : null}
     </div>
   );
 });
+
+/**
+ * Why these tracks did not arrive.
+ *
+ * A job line says "failed" and a three-word reason; the question the user
+ * actually has is which track and what exactly happened. This sheet answers
+ * both, for one row or for every problem of the same kind.
+ */
+function ProblemsSheet({
+  tracks,
+  title,
+  onClose,
+}: {
+  tracks: TrackState[];
+  title: string;
+  onClose: () => void;
+}) {
+  const t = useT();
+  return (
+    <Modal label={title} onClose={onClose} wide>
+      <div className="modal-head">
+        <span className="md-title">{title}</span>
+        <Button variant="text" size="compact" onClick={onClose}>
+          {t("lib.cancel")}
+        </Button>
+      </div>
+      <div className="modal-body">
+        {tracks.length === 0 ? <p className="lib-hint">{t("dl.problemsEmpty")}</p> : null}
+        {tracks.map((track) => (
+          <div className="problem-row" key={`${track.id}-${track.index}`}>
+            <div className="grow stack" style={{ minWidth: 0 }}>
+              <span className="md-body truncate">{track.title || track.id}</span>
+              <span className="md-body-sm muted truncate">{track.artist}</span>
+              {/* The reason is the point of the sheet: never truncated. */}
+              <span className={`md-body-sm problem-reason ${track.status}`}>
+                {track.message || t(`dl.status.${track.status}`)}
+              </span>
+              {track.path ? (
+                <span className="md-body-sm muted problem-path">{track.path}</span>
+              ) : null}
+            </div>
+            <Badge
+              tone={
+                track.status === "failed"
+                  ? "error"
+                  : track.status === "skipped"
+                    ? "warning"
+                    : "neutral"
+              }
+            >
+              {t(`dl.status.${track.status}`)}
+            </Badge>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
 
 export default function Downloads() {
   const t = useT();
@@ -92,6 +180,8 @@ export default function Downloads() {
   const toast = useApp((state) => state.toast);
   const logRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<"job" | "history">("job");
+  /// The sheet of problems: one kind (the counters) or one track (a row).
+  const [problems, setProblems] = useState<{ title: string; tracks: TrackState[] } | null>(null);
 
   // The history is read when the tab is first opened: most launches never look
   // at it, and the query costs a database round trip.
@@ -100,6 +190,12 @@ export default function Downloads() {
   }, [view, loadHistory]);
 
   const visible = useMemo(() => tracks.filter(Boolean), [tracks]);
+  const failed = useMemo(() => visible.filter((track) => track.status === "failed"), [visible]);
+  const skipped = useMemo(() => visible.filter((track) => track.status === "skipped"), [visible]);
+  const openOne = useCallback(
+    (track: TrackState) => setProblems({ title: track.title || track.id, tracks: [track] }),
+    [],
+  );
   const percent = progress && progress.total > 0 ? (progress.done / progress.total) * 100 : 0;
 
   useEffect(() => {
@@ -341,7 +437,14 @@ export default function Downloads() {
               </span>
               <span className="cap">{t("dl.done")}</span>
             </div>
-            <div className="job-stat">
+            {/* The counters are the natural place to ask "which ones": the
+                numbers are useless without the names behind them. */}
+            <button
+              type="button"
+              className="job-stat as-button"
+              disabled={!skipped.length}
+              onClick={() => setProblems({ title: t("dl.skippedTitle"), tracks: skipped })}
+            >
               <span
                 className="num count-pop"
                 key={`skip-${progress?.skipped ?? 0}`}
@@ -350,8 +453,13 @@ export default function Downloads() {
                 {progress?.skipped ?? 0}
               </span>
               <span className="cap">{t("dl.skipped")}</span>
-            </div>
-            <div className="job-stat">
+            </button>
+            <button
+              type="button"
+              className="job-stat as-button"
+              disabled={!failed.length}
+              onClick={() => setProblems({ title: t("dl.failedTitle"), tracks: failed })}
+            >
               <span
                 className="num count-pop"
                 key={`fail-${progress?.failed ?? 0}`}
@@ -360,7 +468,7 @@ export default function Downloads() {
                 {progress?.failed ?? 0}
               </span>
               <span className="cap">{t("dl.failed")}</span>
-            </div>
+            </button>
             <div className="job-stat">
               <span className="num">{progress?.total ?? visible.length}</span>
               <span className="cap">{t("dl.total")}</span>
@@ -399,7 +507,7 @@ export default function Downloads() {
 
         <div className="download-list" style={{ marginTop: 16 }}>
           {visible.map((track) => (
-            <DownloadRow key={`${track.id}-${track.index}`} track={track} />
+            <DownloadRow key={`${track.id}-${track.index}`} track={track} onOpen={openOne} />
           ))}
         </div>
 
@@ -416,6 +524,14 @@ export default function Downloads() {
           </div>
         ) : null}
       </div>
+
+      {problems ? (
+        <ProblemsSheet
+          tracks={problems.tracks}
+          title={problems.title}
+          onClose={() => setProblems(null)}
+        />
+      ) : null}
     </div>
   );
 }

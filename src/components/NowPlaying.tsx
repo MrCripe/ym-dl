@@ -222,8 +222,12 @@ export default function NowPlaying() {
           <span className="lib-duration">{clock(total)}</span>
         </div>
         <div className="now-playing-controls">
+          {/* Solid glyph and a tinted button when the order is shuffled: the
+              outline icon alone was the same in both states, which is what made
+              the mode unreadable. */}
           <IconButton
             icon="shuffle"
+            filled={shuffle}
             label={shuffle ? t("player.shuffleOff") : t("player.shuffleOn")}
             variant={shuffle ? "tonal" : "standard"}
             onClick={toggleShuffle}
@@ -241,8 +245,11 @@ export default function NowPlaying() {
             disabled={!canNext && !repeat}
             onClick={playNext}
           />
+          {/* A repeat glyph, not a refresh one: the arrow-in-a-circle read as
+              "reload the page" and said nothing about the playback order. */}
           <IconButton
-            icon="refresh"
+            icon="repeat"
+            filled={repeat}
             label={repeat ? t("player.repeatOff") : t("player.repeatOn")}
             variant={repeat ? "tonal" : "standard"}
             onClick={toggleRepeat}

@@ -253,20 +253,28 @@ impl Shared {
             }
         }
 
+        // The community list is a list of replacements: a track on it has a
+        // censored or banned copy in the catalogue, and the mirror holds the
+        // original. With the switch on that copy wins outright — otherwise the
+        // file would arrive with the words beeped out, which is the thing the
+        // switch exists to avoid.
+        if self.settings.bypass_censorship {
+            if let Some(url) = self.mirror_for(&item.id) {
+                self.log(
+                    "info",
+                    format!("«{}» есть в каталоге обхода, беру оттуда", item.title),
+                );
+                self.from_mirror(index, track, &base, &url).await;
+                return;
+            }
+        }
+
         // The catalogue refused this track: no signed request changes that, so
         // the only source left is the community copy — and only when the switch
         // is on. A missing entry is a plain "not available in the region".
         if !track.available {
-            match self.mirror_for(&item.id) {
-                Some(url) => {
-                    self.from_mirror(index, track, &base, &url).await;
-                    return;
-                }
-                None => {
-                    self.settle(index, "failed", "трек недоступен в регионе", "");
-                    return;
-                }
-            }
+            self.settle(index, "failed", "трек недоступен в регионе", "");
+            return;
         }
 
         // The scale is the one the settings screen shows: 0/1 are the two
@@ -870,6 +878,10 @@ pub async fn upgrade_track(
     settings: &Settings,
     entry: &crate::library::LibraryTrack,
     control: &JobControl,
+    // The community copy, when the list has this track and the switch is on.
+    // It replaces the file even if the catalogue offers a better stream: a
+    // censored lossless file is worse than an uncensored MP3.
+    mirror: Option<&str>,
 ) -> Result<UpgradeOutcome> {
     if entry.track_id.trim().is_empty() {
         anyhow::bail!("у этого файла нет идентификатора трека — качество не проверить");
@@ -893,7 +905,7 @@ pub async fn upgrade_track(
     // Already at the target: nothing to fetch. A lossless file beats every
     // entry on the scale, and an MP3 320 file would otherwise look worse than
     // the lossless stream it was made from and be re-downloaded on every pass.
-    if is_lossless(&entry.codec) {
+    if is_lossless(&entry.codec) && mirror.is_none() {
         return Ok(UpgradeOutcome {
             status: "best".into(),
             detail: "уже лучшее: FLAC".into(),
@@ -913,6 +925,9 @@ pub async fn upgrade_track(
     // before anything is written, and never in the middle of a file.
     if control.is_cancelled() {
         anyhow::bail!("обновление остановлено");
+    }
+    if let Some(url) = mirror {
+        return replace_from_mirror(client, settings, entry, control, url).await;
     }
     let info = client.download_info(&entry.track_id, wanted).await?;
     if !is_better(&entry.codec, entry.bitrate, &info.codec, info.bitrate) {
@@ -1110,6 +1125,155 @@ pub async fn upgrade_track(
     })
 }
 
+/// Replaces a library file with the community copy.
+///
+/// The catalogue may well have this track; what it does not have is the version
+/// without the beeps. So the mirror wins over any stream the account is offered,
+/// and the file is rewritten in place: same name, same folder, new audio.
+async fn replace_from_mirror(
+    client: &Client,
+    settings: &Settings,
+    entry: &crate::library::LibraryTrack,
+    control: &JobControl,
+    url: &str,
+) -> Result<UpgradeOutcome> {
+    let old_path = PathBuf::from(&entry.path);
+    let body = fetch_mirror(client.http(), url, |_, _| !control.is_cancelled()).await?;
+    if control.is_cancelled() {
+        anyhow::bail!("обновление остановлено");
+    }
+    let (container, codec) = container_of(&body);
+    let extension = audio::extension_for(container, codec);
+    let final_path = old_path.with_extension(extension.trim_start_matches('.'));
+
+    let track = client
+        .tracks(std::slice::from_ref(&entry.track_id))
+        .await?
+        .into_iter()
+        .next();
+    // Lyrics live in the file, not in the registry: read them before the old file
+    // is touched, or the replacement silently drops them.
+    let previous = audio::read_file_metadata(&old_path).unwrap_or_default();
+    let mut payload = match track.as_ref() {
+        Some(track) => {
+            let album_id = track
+                .albums
+                .first()
+                .and_then(|album| api::value_to_id(&album.id))
+                .unwrap_or_default();
+            audio::TagPayload::from_track(
+                track,
+                format!(
+                    "https://music.yandex.ru/album/{album_id}/track/{}",
+                    entry.track_id
+                ),
+                settings.compatibility_level,
+            )
+        }
+        // The catalogue no longer knows the track: the file's own tags stay, and
+        // only the audio changes.
+        None => audio::TagPayload {
+            title: entry.title.clone(),
+            artist: vec![entry.artist.clone()],
+            album_artist: vec![entry.album_artist.clone()],
+            album: entry.album.clone(),
+            year: entry.year,
+            track_number: entry.track_number,
+            disc_number: entry.disc_number,
+            genre: Some(entry.genre.clone()),
+            isrc: Some(entry.isrc.clone()),
+            label: Some(entry.label.clone()),
+            explicit: entry.explicit,
+            composer: Some(entry.composer.clone()),
+            cover: crate::audio::read_cover(&old_path),
+            lyrics: Some(entry.lyrics.clone()),
+            url: entry.comment.clone(),
+            compatibility_level: settings.compatibility_level,
+            _marker: std::marker::PhantomData,
+        },
+    };
+    strip_extended(&mut payload, settings.extended_tags);
+    if !previous.lyrics.is_empty() {
+        payload.lyrics = Some(previous.lyrics);
+    }
+
+    let staged = audio::part_path(&final_path);
+    tokio::fs::write(&staged, &body).await?;
+    if let Err(error) = tokio::task::block_in_place(|| audio::write_tags(&staged, &payload)) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&staged, &final_path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error.into());
+    }
+    if !same_path(&final_path, &old_path) {
+        let _ = std::fs::remove_file(&old_path);
+        let old_lrc = old_path.with_extension("lrc");
+        if old_lrc.is_file() {
+            let _ = std::fs::rename(&old_lrc, final_path.with_extension("lrc"));
+        }
+        let _ = crate::library::forget(entry.id);
+    }
+    crate::library::record(&crate::library::LibraryTrack {
+        track_id: entry.track_id.clone(),
+        isrc: entry.isrc.clone(),
+        title: entry.title.clone(),
+        artist: entry.artist.clone(),
+        album_artist: entry.album_artist.clone(),
+        album: entry.album.clone(),
+        genre: entry.genre.clone(),
+        year: entry.year,
+        track_number: entry.track_number,
+        disc_number: entry.disc_number,
+        duration_ms: entry.duration_ms,
+        codec: codec.to_string(),
+        bitrate: 0,
+        path: final_path.display().to_string(),
+        size_bytes: std::fs::metadata(&final_path).map(|meta| meta.len()).unwrap_or(0),
+        ..Default::default()
+    })?;
+    Ok(UpgradeOutcome {
+        status: "upgraded".into(),
+        detail: format!("{codec} · без цензуры"),
+        path: Some(final_path.display().to_string()),
+    })
+}
+
+/// One plain GET for the community mirror.
+///
+/// Deliberately not `Client::audio_stream`: that one carries the account headers,
+/// and the token belongs to the music service, not to a third host.
+async fn fetch_mirror(
+    http: &reqwest::Client,
+    url: &str,
+    mut on_chunk: impl FnMut(u64, u64) -> bool,
+) -> Result<Vec<u8>> {
+    let mut response = http
+        .get(url)
+        .timeout(std::time::Duration::from_secs(600))
+        .send()
+        .await
+        .context("каталог обхода не открылся")?;
+    if !response.status().is_success() {
+        bail!("каталог обхода ответил HTTP {}", response.status().as_u16());
+    }
+    let total = response
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    let mut body: Vec<u8> = Vec::with_capacity((total as usize).min(32 * 1024 * 1024));
+    while let Some(chunk) = response.chunk().await.context("обрыв соединения с каталогом")? {
+        body.extend_from_slice(&chunk);
+        if !on_chunk(body.len() as u64, total) {
+            bail!("загрузка остановлена");
+        }
+    }
+    Ok(body)
+}
+
 /// Re-downloads the whole library at the best quality the account is offered.
 ///
 /// One track at a time: every upgrade streams a file and rewrites it in place, so
@@ -1165,7 +1329,11 @@ pub async fn upgrade_library(
             let _ = app.emit(EVENT_UPGRADE, progress.clone());
             continue;
         }
-        match upgrade_track(&client, &settings, entry, &control).await {
+        // No mirror here on purpose: the list says nothing about which file on
+        // disk already came from it, so a bulk pass over a library of censored
+        // tracks would re-download every one of them on every run. The
+        // single-track button is where a censored file gets replaced.
+        match upgrade_track(&client, &settings, entry, &control, None).await {
             Ok(outcome) if outcome.status == "upgraded" => progress.upgraded += 1,
             // "best" means the service has nothing better, which is not a failure.
             Ok(_) => progress.best += 1,
@@ -1231,6 +1399,10 @@ impl Job {
         settings: Settings,
         control: JobControl,
         batches: Vec<Batch>,
+        // The list the app loaded at startup. Passed in rather than fetched
+        // again: the same list covers the whole session, and the download job
+        // would otherwise ask for the same file on every press.
+        censor: Option<crate::censor::Catalog>,
     ) -> Self {
         let total = batches.iter().map(|batch| batch.track_ids.len()).sum();
         Self {
@@ -1245,7 +1417,7 @@ impl Job {
                 claimed: Mutex::new(std::collections::HashSet::new()),
                 missing_lyrics: Mutex::new(Vec::new()),
                 written: Mutex::new(Vec::new()),
-                censor: Mutex::new(None),
+                censor: Mutex::new(censor),
             }),
             batches,
         }
@@ -1261,17 +1433,32 @@ impl Job {
         // One list for the whole job: asking per track would fetch the same
         // two-hundred-kilobyte file once per blocked song.
         if shared.settings.bypass_censorship {
-            match crate::censor::load(shared.client.http()).await {
-                Ok(catalog) => {
-                    shared.log("info", format!("Каталог обхода: {} треков", catalog.len()));
-                    if let Ok(mut slot) = shared.censor.lock() {
-                        *slot = Some(catalog);
+            let loaded = match shared.censor.lock() {
+                Ok(slot) => slot.is_some(),
+                Err(_) => false,
+            };
+            if loaded {
+                let count = shared
+                    .censor
+                    .lock()
+                    .map(|slot| slot.as_ref().map(|catalog| catalog.len()).unwrap_or(0))
+                    .unwrap_or(0);
+                shared.log("info", format!("Каталог обхода: {count} треков"));
+            } else {
+                // The startup refresh failed or has not finished yet: the cache
+                // on disk still holds the list from an earlier run.
+                match crate::censor::load(shared.client.http(), false).await {
+                    Ok(catalog) => {
+                        shared.log("info", format!("Каталог обхода: {} треков", catalog.len()));
+                        if let Ok(mut slot) = shared.censor.lock() {
+                            *slot = Some(catalog);
+                        }
                     }
+                    Err(error) => shared.log(
+                        "warn",
+                        format!("Каталог обхода недоступен, заблокированные треки пропущены: {error:#}"),
+                    ),
                 }
-                Err(error) => shared.log(
-                    "warn",
-                    format!("Каталог обхода недоступен, заблокированные треки пропущены: {error:#}"),
-                ),
             }
         }
 

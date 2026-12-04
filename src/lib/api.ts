@@ -329,6 +329,8 @@ export const api = {
   environment: () => call<EnvironmentInfo>("environment"),
   openDownloadDir: () => call<void>("open_download_dir"),
   probeLossless: () => call<AccountInfo>("probe_lossless"),
+  /// Rebuilds the list of censored and blocked tracks; returns how many it holds.
+  censorRefresh: () => call<number>("censor_refresh"),
   libraryList: (sort: LibrarySort, descending: boolean, filter: string) =>
     call<LibraryTrack[]>("library_list", { sort, descending, filter }),
   libraryUpdate: (id: number, patch: TagPatch) =>
