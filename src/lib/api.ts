@@ -192,9 +192,19 @@ export type MetadataProposal = {
   /// Exactly the fields in `diffs`, ready for `libraryUpdate`.
   patch: TagPatch;
   sources: string[];
-  /// Catalogue rows, so a wrong guess can be replaced with a right one.
-  candidates: SearchTrack[];
   note: string;
+};
+
+/// One lyrics text on offer, or a source that had nothing.
+export type LyricsCandidate = {
+  source: string;
+  synced: boolean;
+  /// Non-empty lines: what tells a full text from a stub.
+  lines: number;
+  /// The first lines without their timings, for the row.
+  preview: string;
+  /// None when this source had nothing to offer.
+  text: string | null;
 };
 
 /// What the analyzer measured on one file.
@@ -366,8 +376,11 @@ export const api = {
     call<QualityReport>("library_quality", { id, refresh }),
   /// What the catalogues would change. Reads only: nothing is written until
   /// the confirmed patch goes back through `libraryUpdate`.
-  trackMetadataPreview: (id: number) =>
-    call<MetadataProposal>("track_metadata_preview", { id }),
+  /// `source` is "" for every free catalogue, otherwise the one to ask.
+  trackMetadataPreview: (id: number, source = "") =>
+    call<MetadataProposal>("track_metadata_preview", { id, source }),
+  /// Every lyrics text on offer for one file, with the sources that missed.
+  lyricsCandidates: (id: number) => call<LyricsCandidate[]>("lyrics_candidates", { id }),
 };
 
 export type JobEvents = {

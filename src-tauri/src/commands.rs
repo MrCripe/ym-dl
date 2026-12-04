@@ -781,7 +781,9 @@ pub async fn lookup_lyrics(
     album: String,
     duration_ms: u64,
 ) -> Result<Option<String>, String> {
-    // Synced first: a text without timings is what the user already has.
+    // One round, not two. Asking for the timed text and then again for the plain
+    // one doubled the wait on a miss, and the fallback inside already answers
+    // with a plain text when no timed one exists.
     let found = crate::lyrics::from_metadata(
         state.external(),
         &artist,
@@ -791,14 +793,56 @@ pub async fn lookup_lyrics(
         true,
     )
     .await;
-    let found = match found {
-        Some(text) => Some(text),
-        None => {
-            crate::lyrics::from_metadata(state.external(), &artist, &title, &album, duration_ms, false)
-                .await
-        }
-    };
     Ok(found.map(|lyrics| lyrics.text))
+}
+
+/// Every lyrics text on offer for one library file.
+///
+/// The picker lists them with their source and a preview, so the user chooses
+/// instead of accepting whatever the first lookup returned.
+#[tauri::command]
+pub async fn lyrics_candidates(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Vec<crate::lyrics::LyricsCandidate>, String> {
+    let entry = tauri::async_runtime::spawn_blocking(move || crate::library::get(id))
+        .await
+        .map_err(|error| format!("{error}"))?
+        .map_err(|error| format!("{error:#}"))?
+        .ok_or_else(|| "запись не найдена".to_string())?;
+    let track = Track {
+        title: entry.title.clone(),
+        artists: entry
+            .artist
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| Artist {
+                name: name.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        albums: if entry.album.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![AlbumRef {
+                title: entry.album.clone(),
+                ..Default::default()
+            }]
+        },
+        duration_ms: (entry.duration_ms > 0).then_some(entry.duration_ms),
+        ..Default::default()
+    };
+    // The catalogue answers only when a token is there: without one the free
+    // databases still fill the list.
+    let client = state.client().ok();
+    Ok(crate::lyrics::candidates(
+        state.external(),
+        client.as_ref(),
+        &entry.track_id,
+        &track,
+    )
+    .await)
 }
 
 /// Reads a `.lrc` file chosen by the user and hands back its text.
@@ -998,50 +1042,29 @@ fn cached_report(
 pub async fn track_metadata_preview(
     state: State<'_, AppState>,
     id: i64,
+    // Which catalogue to ask: "" for all of them, otherwise the id the sheet's
+    // dropdown names.
+    source: String,
 ) -> Result<crate::metadata::MetadataProposal, String> {
     let entry = tauri::async_runtime::spawn_blocking(move || crate::library::get(id))
         .await
         .map_err(|error| format!("{error}"))?
         .map_err(|error| format!("{error:#}"))?
         .ok_or_else(|| "запись не найдена".to_string())?;
-    let query = format!("{} {}", entry.artist.trim(), entry.title.trim());
-    let query = query.trim().to_string();
-    // The catalogue is one source among several, not a precondition: without a
-    // token, or with the service unreachable, the free catalogues still answer
-    // and the sheet still has something to offer.
-    let mut failure = String::new();
-    let tracks = match state.client() {
-        Ok(client) => {
-            // Covers are not needed here: the sheet shows names and numbers, and
-            // every fetched cover is another request nobody asked for.
-            match client.search(&query, 8, 0).await {
-                Ok(results) => results.tracks,
-                Err(error) => {
-                    // A refused token must not read as "the track is not there":
-                    // the sheet says which source failed and why.
-                    failure = format!("каталог Яндекса не ответил: {error:#}");
-                    Vec::new()
-                }
-            }
-        }
-        Err(error) => {
-            failure = format!("каталог Яндекса недоступен: {error:#}");
-            Vec::new()
-        }
-    };
-    let candidate = crate::metadata::best_candidate(&entry, &tracks);
-    let external = crate::metadata::suggest(state.external(), &entry.artist, &entry.title).await;
-    let mut proposal = crate::metadata::propose(&entry, candidate.as_ref(), &external);
+    // The catalogue is not asked at all. A file in this library was downloaded
+    // from it, so its title and artist are the ones the service gave: searching
+    // there answers with the very values the file already carries, and the round
+    // trip was half the wait. Free catalogues are the only source here.
+    let external = crate::metadata::suggest(state.external(), &entry.artist, &entry.title, &source)
+        .await;
+    let mut proposal = crate::metadata::propose(&entry, &external);
     if proposal.diffs.is_empty() {
-        proposal.note = if !failure.is_empty() {
-            failure
-        } else if tracks.is_empty() && external.filled() == 0 {
-            "ни каталог, ни внешние источники ничего не нашли".into()
+        proposal.note = if external.filled() == 0 {
+            "внешние каталоги ничего не нашли".into()
         } else {
             "теги уже совпадают с найденным".into()
         };
     }
-    proposal.candidates = tracks;
     Ok(proposal)
 }
 /// Re-downloads every library track at the best quality the account is offered.

@@ -223,6 +223,7 @@ pub fn run() {
             commands::library_covers,
             commands::library_set_cover,
     commands::lookup_lyrics,
+    commands::lyrics_candidates,
     commands::read_lrc_file,
     commands::library_candidates,
     commands::library_link,

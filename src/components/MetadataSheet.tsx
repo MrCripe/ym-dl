@@ -1,33 +1,47 @@
-import { useEffect, useState } from "react";
-import { api, type LibraryTrack, type MetadataProposal, type SearchTrack } from "../lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api, type LibraryTrack, type MetadataProposal } from "../lib/api";
 import { useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
 import { Button, IconButton, Modal } from "./ui";
+import CoverField from "./CoverField";
 
-/// Field keys the sheet can label. Anything else is shown by its own name.
-const LABELS: Record<string, string> = {
-  title: "meta.fieldTitle",
-  artist: "meta.fieldArtist",
-  album: "meta.fieldAlbum",
-  albumArtist: "meta.fieldAlbumArtist",
-  genre: "meta.fieldGenre",
-  year: "meta.fieldYear",
-  trackNumber: "meta.fieldTrack",
-  discNumber: "meta.fieldDisc",
-  label: "meta.fieldLabel",
-  composer: "meta.fieldComposer",
-  isrc: "meta.fieldIsrc",
-  explicit: "meta.fieldExplicit",
-  comment: "meta.fieldComment",
-};
+/// The fields the lookup can fill, in the order the chips are laid out.
+///
+/// Only what the tag writer can actually store: a chip for a value this app has
+/// no column for would be a switch that does nothing.
+const FIELDS: { key: string; label: string }[] = [
+  { key: "title", label: "meta.fieldTitle" },
+  { key: "artist", label: "meta.fieldArtist" },
+  { key: "album", label: "meta.fieldAlbum" },
+  { key: "albumArtist", label: "meta.fieldAlbumArtist" },
+  { key: "year", label: "meta.fieldYear" },
+  { key: "trackNumber", label: "meta.fieldTrack" },
+  { key: "discNumber", label: "meta.fieldDisc" },
+  { key: "genre", label: "meta.fieldGenre" },
+  { key: "isrc", label: "meta.fieldIsrc" },
+  { key: "label", label: "meta.fieldLabel" },
+  { key: "composer", label: "meta.fieldComposer" },
+  { key: "comment", label: "meta.fieldComment" },
+  { key: "explicit", label: "meta.fieldExplicit" },
+];
+
+/// The catalogues the lookup can ask, by the id the backend knows.
+///
+/// Only the ones that answer without an account: a dropdown of sources that
+/// cannot reply would make the app look broken rather than honest.
+const SOURCES: { id: string; label: string }[] = [
+  { id: "", label: "meta.sourceAuto" },
+  { id: "musicbrainz", label: "MusicBrainz" },
+  { id: "deezer", label: "Deezer" },
+  { id: "apple", label: "Apple Music" },
+];
 
 /**
- * The "before and after" the metadata lookup offers.
+ * Filling a track's tags from the free catalogues.
  *
- * Nothing is written until the button is pressed: the list is the point of the
- * screen. The catalogue names the track and the free catalogues fill in the
- * credits, so a row that would not change is left out entirely instead of
- * asking for a confirmation that changes nothing.
+ * The shape follows the reference client: choose the source, choose the fields,
+ * press the button. Nothing is written until the confirmation at the end — the
+ * list of differences is the point of the screen.
  */
 export default function MetadataSheet({
   track,
@@ -40,35 +54,78 @@ export default function MetadataSheet({
 }) {
   const t = useT();
   const toast = useApp((state) => state.toast);
+  const [source, setSource] = useState("");
+  // Every field that could be filled starts picked: the common case is "fill
+  // whatever you can find".
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(FIELDS.map((f) => f.key)));
   const [proposal, setProposal] = useState<MetadataProposal | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    let alive = true;
-    setBusy(true);
-    api
-      .trackMetadataPreview(track.id)
-      .then((answer) => {
-        if (alive) setProposal(answer);
-      })
-      .catch((failure: Error) => {
-        if (alive) setError(String(failure.message));
-      })
-      .finally(() => {
-        if (alive) setBusy(false);
-      });
-    return () => {
-      alive = false;
+  // What the file already carries, so "only empty" knows what to skip.
+  const filled = useMemo(() => {
+    const set = new Set<string>();
+    const values: Record<string, unknown> = {
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      albumArtist: track.albumArtist,
+      year: track.year,
+      trackNumber: track.trackNumber,
+      discNumber: track.discNumber,
+      genre: track.genre,
+      isrc: track.isrc,
+      label: track.label,
+      composer: track.composer,
+      comment: track.comment,
+      explicit: track.explicit,
     };
-  }, [track.id]);
+    for (const [key, value] of Object.entries(values)) {
+      if (value !== null && value !== undefined && value !== "" && value !== false) set.add(key);
+    }
+    return set;
+  }, [track]);
+
+  const run = useCallback(
+    async (chosenSource: string) => {
+      setBusy(true);
+      setError("");
+      try {
+        setProposal(await api.trackMetadataPreview(track.id, chosenSource));
+      } catch (failure) {
+        setError(String((failure as Error).message));
+        setProposal(null);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [track.id],
+  );
+
+  // The first lookup runs on open: a sheet that opens on an empty list makes the
+  // user press a button before it says anything.
+  useEffect(() => {
+    void run("");
+  }, [run]);
+
+  /// Only the rows the user kept ticked are offered for writing.
+  const visible = useMemo(
+    () => (proposal?.diffs ?? []).filter((diff) => picked.has(diff.field)),
+    [proposal, picked],
+  );
 
   const apply = async () => {
-    if (!proposal) return;
+    if (!visible.length) return;
     setBusy(true);
     try {
-      await api.libraryUpdate(track.id, proposal.patch);
-      toast(t("meta.saved", { count: proposal.diffs.length }), "success");
+      const patch: Record<string, unknown> = {};
+      for (const diff of visible) {
+        // The values come from the same proposal the backend built, so the
+        // patch keeps their types (a year is a number, explicit is a boolean).
+        patch[diff.field] = (proposal!.patch as Record<string, unknown>)[diff.field];
+      }
+      await api.libraryUpdate(track.id, patch);
+      toast(t("meta.saved", { count: visible.length }), "success");
       onApplied();
       onClose();
     } catch (failure) {
@@ -78,105 +135,141 @@ export default function MetadataSheet({
     }
   };
 
-  /// Ties the file to another catalogue row and fetches the better copy right
-  /// away: picking the right track is only useful if the file is replaced.
-  const link = async (candidate: SearchTrack) => {
-    setBusy(true);
-    try {
-      await api.libraryLink(track.id, candidate.id);
-      // Replaced right away: linking is only useful if the file becomes better.
-      // One toast at the end says what happened; a running pass owns the writer,
-      // and that refusal is not a failed link.
-      try {
-        const outcome = await api.libraryUpgrade(track.id);
-        if (outcome.status === "upgraded") {
-          toast(t("lib.upgraded", { title: track.title, detail: outcome.detail }), "success");
-        } else {
-          toast(t("lib.alreadyBest", { detail: outcome.detail }), "info");
-        }
-      } catch {
-        toast(t("meta.linked", { title: candidate.title }), "info");
-      }
-      onApplied();
-      onClose();
-    } catch (failure) {
-      toast(String((failure as Error).message), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const toggle = (key: string) =>
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   return (
     <Modal label={t("meta.title")} onClose={onClose} wide>
-        <div className="modal-head">
-          <span className="md-title">{t("meta.title")}</span>
-          <IconButton icon="close" label={t("meta.close")} size="small" onClick={onClose} />
+      <div className="modal-head">
+        <span className="md-title">{t("meta.title")}</span>
+        <IconButton icon="close" label={t("meta.close")} size="small" onClick={onClose} />
+      </div>
+      <div className="modal-body">
+        <p className="lib-hint">{[track.title, track.artist].filter(Boolean).join(" · ")}</p>
+
+        <div className="meta-source">
+          <label className="format-label" htmlFor="meta-source">
+            {t("meta.sourceLabel")}
+          </label>
+          <select
+            id="meta-source"
+            className="meta-select"
+            value={source}
+            disabled={busy}
+            onChange={(event) => {
+              const next = event.target.value;
+              setSource(next);
+              // The list belongs to the source that produced it: keeping the old
+              // rows under a new source name would be a lie.
+              void run(next);
+            }}
+          >
+            {SOURCES.map((item) => (
+              <option key={item.id} value={item.id}>
+                {t(item.label)}
+              </option>
+            ))}
+          </select>
         </div>
-        <div className="modal-body">
-          <p className="lib-hint">{[track.title, track.artist].filter(Boolean).join(" · ")}</p>
-          {error ? <p className="lib-hint danger">{error}</p> : null}
-          {busy && !proposal ? <p className="lib-hint">{t("meta.searching")}</p> : null}
-          {proposal && proposal.diffs.length === 0 ? (
-            <p className="lib-hint">{proposal.note || t("meta.nothing")}</p>
-          ) : null}
-          {proposal && proposal.diffs.length > 0 ? (
-            <table className="meta-diff">
-              <thead>
-                <tr>
-                  <th>{t("meta.field")}</th>
-                  <th>{t("meta.before")}</th>
-                  <th>{t("meta.after")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {proposal.diffs.map((diff) => (
-                  <tr key={diff.field}>
-                    <td>{LABELS[diff.field] ? t(LABELS[diff.field]) : diff.field}</td>
-                    <td className="muted">{diff.before || "—"}</td>
-                    <td className="meta-after">{diff.after}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : null}
-          {proposal?.sources.length ? (
-            <p className="lib-hint">{t("meta.sources", { list: proposal.sources.join(", ") })}</p>
-          ) : null}
-          {proposal && proposal.candidates.length > 1 ? (
-            <details className="meta-candidates">
-              <summary>{t("meta.otherMatches")}</summary>
-              {proposal.candidates.slice(0, 8).map((candidate) => (
-                <button
-                  key={candidate.id}
-                  type="button"
-                  className="match-row"
-                  disabled={busy}
-                  onClick={() => void link(candidate)}
-                >
-                  <span className="lib-names">
-                    <span className="lib-title">{candidate.title}</span>
-                    <span className="lib-meta">
-                      {[candidate.artist, candidate.album].filter(Boolean).join(" · ")}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </details>
-          ) : null}
-        </div>
-        <div className="modal-foot">
-          <Button variant="text" onClick={onClose}>
-            {t("meta.close")}
+
+        <div className="meta-quick">
+          <Button
+            variant="text"
+            size="compact"
+            onClick={() => setPicked(new Set(FIELDS.map((field) => field.key)))}
+          >
+            {t("meta.all")}
           </Button>
           <Button
-            variant="filled"
-            icon="check"
-            disabled={busy || !proposal || proposal.diffs.length === 0}
-            onClick={() => void apply()}
+            variant="text"
+            size="compact"
+            onClick={() => setPicked(new Set(FIELDS.map((f) => f.key).filter((k) => !filled.has(k))))}
           >
-            {t("meta.apply")}
+            {t("meta.onlyEmpty")}
+          </Button>
+          <Button variant="text" size="compact" onClick={() => setPicked(new Set())}>
+            {t("meta.none")}
           </Button>
         </div>
+
+        <div className="meta-chips">
+          {FIELDS.map((field) => (
+            <button
+              key={field.key}
+              type="button"
+              className={"meta-chip" + (picked.has(field.key) ? " active" : "")}
+              aria-pressed={picked.has(field.key)}
+              onClick={() => toggle(field.key)}
+            >
+              {t(field.label)}
+            </button>
+          ))}
+        </div>
+
+        <CoverField track={track} onChanged={() => onApplied()} />
+
+        {error ? <p className="lib-hint danger">{error}</p> : null}
+        {busy && !proposal ? <p className="lib-hint">{t("meta.searching")}</p> : null}
+        {proposal && proposal.diffs.length === 0 ? (
+          <p className="lib-hint">{proposal.note || t("meta.nothing")}</p>
+        ) : null}
+        {proposal && proposal.diffs.length > 0 && visible.length === 0 ? (
+          <p className="lib-hint">{t("meta.noFieldsPicked")}</p>
+        ) : null}
+        {visible.length ? (
+          <table className="meta-diff">
+            <thead>
+              <tr>
+                <th>{t("meta.field")}</th>
+                <th>{t("meta.before")}</th>
+                <th>{t("meta.after")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((diff) => (
+                <tr key={diff.field}>
+                  <td>
+                    {FIELDS.find((field) => field.key === diff.field)
+                      ? t(FIELDS.find((field) => field.key === diff.field)!.label)
+                      : diff.field}
+                  </td>
+                  <td className="muted">{diff.before || "—"}</td>
+                  <td className="meta-after">{diff.after}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+        {proposal?.sources.length ? (
+          <p className="lib-hint">{t("meta.sources", { list: proposal.sources.join(", ") })}</p>
+        ) : null}
+      </div>
+      <div className="modal-foot">
+        <Button variant="text" onClick={onClose}>
+          {t("meta.close")}
+        </Button>
+        <Button
+          variant="tonal"
+          icon="search"
+          disabled={busy}
+          onClick={() => void run(source)}
+        >
+          {t("meta.find")}
+        </Button>
+        <Button
+          variant="filled"
+          icon="check"
+          disabled={busy || visible.length === 0}
+          onClick={() => void apply()}
+        >
+          {t("meta.apply")}
+        </Button>
+      </div>
     </Modal>
   );
 }

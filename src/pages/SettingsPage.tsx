@@ -124,6 +124,14 @@ export default function SettingsPage() {
   // constant: the user reads it as "where am I", not "where did I click last".
   const [active, setActive] = useState<string>(NAV[0].id);
   const feed = useRef<HTMLDivElement>(null);
+  /// The section a smooth scroll is heading for.
+  ///
+  /// A jump passes every section between the two ends, and the spy lit each of
+  /// them on the way: the highlight ran down the list and blinked back, which is
+  /// exactly what "моргает" looked like. While a jump is in flight the spy is
+  /// muted, and the entry stays on the destination.
+  const jumping = useRef<string | null>(null);
+  const jumpTimer = useRef(0);
 
   /// Scrolls the feed to a section and marks it active at once: waiting for the
   /// scroll to settle would make the click feel ignored.
@@ -132,33 +140,50 @@ export default function SettingsPage() {
     const target = container?.querySelector<HTMLElement>(`[data-section="${id}"]`);
     if (!container || !target) return;
     setActive(id);
+    jumping.current = id;
+    window.clearTimeout(jumpTimer.current);
+    // A fallback for the browsers without `scrollend`: the jump is at most a
+    // screenful, so a second covers it with room to spare.
+    jumpTimer.current = window.setTimeout(() => {
+      jumping.current = null;
+    }, 900);
     // The section header, not the card: a card scrolled to its own top hides the
     // title that says which section this is.
-    const offset = target.offsetTop - container.offsetTop - 12;
+    const offset =
+      target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 12;
     container.scrollTo({ top: Math.max(0, offset), behavior: "smooth" });
   };
 
-  // The active entry follows the scroll. The observer watches the section titles
-  // with a band across the top of the feed, so the lit entry is the one being
-  // read rather than the one nearest the pointer.
+  // The active entry follows the scroll, with a band across the top of the feed:
+  // the lit entry is the one being read, not the one nearest the pointer.
   useEffect(() => {
     const container = feed.current;
     if (!container) return;
     const titles = Array.from(container.querySelectorAll<HTMLElement>("[data-section]"));
     if (!titles.length) return;
     const onScroll = () => {
-      const line = container.scrollTop + 80;
+      if (jumping.current !== null) return;
+      const band = container.getBoundingClientRect().top + 80;
       let current = titles[0].dataset.section ?? NAV[0].id;
       for (const title of titles) {
-        if (title.offsetTop - container.offsetTop <= line) {
+        if (title.getBoundingClientRect().top <= band) {
           current = title.dataset.section ?? current;
         }
       }
       setActive(current);
     };
+    // The jump ends where it was aimed; the spy takes over again from there.
+    const onEnd = () => {
+      jumping.current = null;
+    };
     container.addEventListener("scroll", onScroll, { passive: true });
+    container.addEventListener("scrollend", onEnd);
     onScroll();
-    return () => container.removeEventListener("scroll", onScroll);
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      container.removeEventListener("scrollend", onEnd);
+      window.clearTimeout(jumpTimer.current);
+    };
   }, []);
   const [env, setEnv] = useState<EnvironmentInfo | null>(null);
   const [updates, setUpdates] = useState<UpdateEntry[] | null>(null);

@@ -28,6 +28,8 @@ import {
 import TrackMenu, { type MenuAction } from "../components/TrackMenu";
 import QualitySheet from "../components/QualitySheet";
 import MetadataSheet from "../components/MetadataSheet";
+import LyricsPicker from "../components/LyricsPicker";
+import CoverField from "../components/CoverField";
 import TrackDetails from "../components/TrackDetails";
 import { growFrom, rememberCoverFrom, takeCover } from "../lib/flip";
 
@@ -98,6 +100,8 @@ export default function Library() {
   const playbackPaused = useApp((state) => state.paused);
   const setPaused = useApp((state) => state.setPaused);
   const [metadataOf, setMetadataOf] = useState<LibraryTrack | null>(null);
+  /// The lyrics picker: which file it is choosing for.
+  const [lyricsOf, setLyricsOf] = useState<LibraryTrack | null>(null);
   // Rows ticked with the checkbox. Kept in the store so a reload of the list
   // does not silently drop the selection.
   const picked = useApp((state) => state.picked);
@@ -403,26 +407,6 @@ export default function Library() {
     [upgrade],
   );
 
-  /// Looks the words up and writes them into the file, for the menu item that
-  /// used to just open the editor.
-  const fetchLyrics = useCallback(
-    async (track: LibraryTrack) => {
-      try {
-        const found = await api.lookupLyrics(track.artist, track.title, track.album, track.durationMs);
-        if (!found) {
-          toast(t("lib.lyricsNothing"), "info");
-          return;
-        }
-        await api.libraryUpdate(track.id, { lyrics: found });
-        toast(t("lib.lyricsFound"), "success");
-        await loadRef.current();
-      } catch (error) {
-        toast(String((error as Error).message), "error");
-      }
-    },
-    [t, toast],
-  );
-
   /// Runs one lookup over every ticked row.
   ///
   /// Sequential on purpose: both services are rate-limited by the caller's IP,
@@ -515,7 +499,7 @@ export default function Library() {
       id: "lyrics",
       label: t("menu.lyrics"),
       icon: "subtitles",
-      onSelect: () => void fetchLyrics(track),
+      onSelect: () => setLyricsOf(track),
     },
     {
       id: "quality",
@@ -917,6 +901,16 @@ export default function Library() {
         />
       ) : null}
 
+      {lyricsOf ? (
+        <LyricsPicker
+          track={lyricsOf}
+          onClose={() => setLyricsOf(null)}
+          onPicked={async () => {
+            await load();
+          }}
+        />
+      ) : null}
+
       {editing ? (
         <TagEditor
           track={editing}
@@ -1002,9 +996,11 @@ function CoverButton({
       ) : (
         <Icon name="album" size={18} />
       )}
-      <span className="lib-cover-edit">
-        <Icon name="edit" size={14} />
-      </span>
+      {readOnly ? null : (
+        <span className="lib-cover-edit">
+          <Icon name="edit" size={14} />
+        </span>
+      )}
     </button>
   );
 }
@@ -1124,10 +1120,10 @@ const LibraryRow = memo(function LibraryRow({
       >
         <Icon name={playing && !paused ? "pause" : "play_arrow"} filled />
       </button>
-      {/* The cover is a picture picker on every row, the playing one included:
-          the full-screen player opens from the bar, not from here. */}
+      {/* The picture is a display here: replacing it is an edit, and edits live
+          in the tag sheet, not on a click on a list row. */}
       <span data-cover-id={track.id} onClick={(event) => event.stopPropagation()}>
-        <CoverButton track={track} cover={cover} onChanged={onCover} />
+        <CoverButton track={track} cover={cover} readOnly onChanged={onCover} />
       </span>
 
       <div className="lib-names">
@@ -1326,6 +1322,9 @@ function TagEditor({
         </div>
 
         <div className="modal-body">
+          {/* The picture is a tag like any other, and the row no longer rewrites
+              the file on a click: this is where it is replaced. */}
+          <CoverField track={track} onChanged={() => undefined} />
           <TextField
             label={t("lib.fieldTitle")}
             value={draft.title}

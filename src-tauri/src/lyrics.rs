@@ -281,7 +281,12 @@ async fn lrclib_query(http: &reqwest::Client, title: &str, artist: &str) -> Vec<
 }
 
 async fn lrclib(http: &reqwest::Client, track: &Track, want_synced: bool) -> Option<LyricsText> {
-    if let Some(record) = lrclib_get(http, track).await {
+    // Both databases in one round: the timed one and the plain one used to be
+    // asked one after another, which is where the extra second of waiting came
+    // from. The loose search still runs alone — it costs a second request on the
+    // rate-limited host, so it is only worth it when the exact lookup missed.
+    let (exact, plain) = tokio::join!(lrclib_get(http, track), ovh(http, track));
+    if let Some(record) = exact {
         if let Some(text) = record.into_text(want_synced) {
             return Some(text);
         }
@@ -289,9 +294,7 @@ async fn lrclib(http: &reqwest::Client, track: &Track, want_synced: bool) -> Opt
     if let Some(text) = lrclib_search(http, track, want_synced).await {
         return Some(text);
     }
-    // Only when the timed database has nothing: this one never carries timings,
-    // so asking it first would cost the sync the other source can give.
-    ovh(http, track).await
+    plain
 }
 
 /// Plain lyrics from the second open database.
@@ -416,6 +419,107 @@ fn strip_timings(text: &str) -> String {
         .join("\n")
         .trim()
         .to_string()
+}
+
+/// One text on offer, with what the picker needs to describe it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsCandidate {
+    /// The catalogue it came from, as the picker labels the row.
+    pub source: String,
+    pub synced: bool,
+    /// How many non-empty lines, which is what tells a full text from a stub.
+    pub lines: usize,
+    /// The first lines without their timings, for the row.
+    pub preview: String,
+    /// None when this source had nothing, which the picker shows as "not found".
+    pub text: Option<String>,
+}
+
+impl LyricsCandidate {
+    fn of(found: LyricsText, label: &str) -> Self {
+        let lines = found
+            .text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        let preview = found
+            .text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(3)
+            .map(|line| strip_timings(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self {
+            source: label.into(),
+            synced: found.synced,
+            lines,
+            preview,
+            text: Some(found.text),
+        }
+    }
+
+    /// A source that was asked and had nothing.
+    fn missing(label: &str) -> Self {
+        Self {
+            source: label.into(),
+            synced: false,
+            lines: 0,
+            preview: String::new(),
+            text: None,
+        }
+    }
+}
+
+/// Every text that could be written, from every source at once.
+///
+/// The picker shows them side by side, so they are all asked in one round: a
+/// list that fills in one row per second reads as broken, and the user is
+/// waiting in front of it.
+pub async fn candidates(
+    http: &reqwest::Client,
+    client: Option<&Client>,
+    track_id: &str,
+    track: &Track,
+) -> Vec<LyricsCandidate> {
+    let yandex_fut = async {
+        match client {
+            Some(client) if !track_id.trim().is_empty() => {
+                yandex(client, track, track_id, true).await
+            }
+            _ => None,
+        }
+    };
+    let (catalogue, exact, plain, searched) = tokio::join!(
+        yandex_fut,
+        lrclib_get(http, track),
+        ovh(http, track),
+        lrclib_search(http, track, true),
+    );
+    // Every source the picker asked is listed, including the ones that came back
+    // empty: a row that says "not found" tells the user the app looked, which a
+    // row that is simply missing does not.
+    let mut out: Vec<LyricsCandidate> = Vec::new();
+    let mut push = |source: &str, text: Option<LyricsText>| {
+        if let Some(text) = text {
+            // Two sources can land on the same words; one row per text.
+            if out.iter().any(|known| known.text.as_deref() == Some(text.text.as_str())) {
+                return;
+            }
+            out.push(LyricsCandidate::of(text, source));
+        } else {
+            out.push(LyricsCandidate::missing(source));
+        }
+    };
+    push("Яндекс", catalogue);
+    push(
+        "LRCLIB",
+        exact.and_then(|record| record.into_text(true)),
+    );
+    push("LRCLIB · поиск", searched);
+    push("lyrics.ovh", plain);
+    out
 }
 
 /// Picks the best available lyrics for a track.

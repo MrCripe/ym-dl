@@ -932,6 +932,148 @@
   padding: 0 16px 14px;
 }
 
+
+/* --- metadata and lyrics sheets --------------------------------------- */
+
+/* The source dropdown: one line, full width, the same box as a text field. */
+.meta-select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-sm);
+  background: var(--surface-container);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.meta-select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.meta-source {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meta-quick {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* One chip per field: a row of switches the user can read at a glance. */
+.meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meta-chip {
+  padding: 7px 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color var(--dur-short2) var(--ease-standard),
+    color var(--dur-short2) var(--ease-standard),
+    border-color var(--dur-short2) var(--ease-standard);
+}
+
+.meta-chip:hover {
+  background: color-mix(in srgb, var(--on-surface) 6%, transparent);
+}
+
+.meta-chip.active {
+  background: var(--secondary-container);
+  border-color: transparent;
+  color: var(--on-secondary-container);
+}
+
+.meta-chip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* The cover, inside the sheet that edits the file. */
+.cover-field {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-container);
+}
+
+.cover-field-preview {
+  width: 72px;
+  height: 72px;
+  flex: 0 0 72px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-high);
+  color: var(--on-surface-variant);
+}
+
+.cover-field-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* One row per lyrics source, the whole row the button. */
+.lyrics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lyrics-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--surface-container);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-short2) var(--ease-standard);
+}
+
+.lyrics-row:hover:not(:disabled) {
+  background: var(--surface-high);
+}
+
+.lyrics-row:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+/* A source that had nothing: readable, but visibly not a choice. */
+.lyrics-row.empty {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.lyrics-preview {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--on-surface-variant);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 /* --- library ---------------------------------------------------------- */
 
 /* The library-wide quality upgrade: one line under the header, so the count and

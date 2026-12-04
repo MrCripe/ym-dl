@@ -477,21 +477,55 @@ async fn itunes(http: &reqwest::Client, artist: &str, title: &str) -> Result<Tag
 /// Order matters: MusicBrainz first because it carries the credits the others
 /// do not have, then Deezer for numbering, then iTunes for the genre. A source
 /// that fails is skipped — one broken service must not cost the whole answer.
-pub async fn suggest(http: &reqwest::Client, artist: &str, title: &str) -> TagSuggestion {
+pub async fn suggest(
+    http: &reqwest::Client,
+    artist: &str,
+    title: &str,
+    // Which catalogue to ask: "" for all of them, otherwise one of the ids the
+    // settings screen offers.
+    only: &str,
+) -> TagSuggestion {
     if title.trim().is_empty() {
         return TagSuggestion::default();
     }
+    // All three at once. MusicBrainz used to run first on its own because it
+    // carries the credits, but its rate-limit gap then sat in front of every
+    // lookup: that is where the second of waiting came from.
+    let ask_mb = only.is_empty() || only == "musicbrainz";
+    let ask_dz = only.is_empty() || only == "deezer";
+    let ask_it = only.is_empty() || only == "apple";
+    let (mb, dz, it) = tokio::join!(
+        async {
+            if ask_mb {
+                musicbrainz(http, artist, title).await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if ask_dz {
+                deezer(http, artist, title).await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if ask_it {
+                itunes(http, artist, title).await.ok()
+            } else {
+                None
+            }
+        },
+    );
     let mut suggestion = TagSuggestion::default();
-    // MusicBrainz first (it carries the credits), then the two that do not
-    // depend on it in parallel: three round trips in sequence made the button
-    // feel stuck on a slow network.
+    // Filled in the same order as before, so the same catalogue still wins a
+    // field two of them answered differently.
     let mut artist_genre = None;
-    if let Ok((found, genre)) = musicbrainz(http, artist, title).await {
+    if let Some((found, genre)) = mb {
         suggestion.fill_from(found);
         artist_genre = genre;
     }
-    let (dz, it) = tokio::join!(deezer(http, artist, title), itunes(http, artist, title));
-    for found in [dz.ok(), it.ok()].into_iter().flatten() {
+    for found in [dz, it].into_iter().flatten() {
         suggestion.fill_from(found);
     }
     // Last: a genre from the act is the vaguest of the three, so it only fills a
@@ -524,26 +558,17 @@ pub struct MetadataProposal {
     pub diffs: Vec<MetadataDiff>,
     /// Ready for the tag writer: exactly the fields in `diffs`.
     pub patch: serde_json::Value,
-    /// Where the answers came from: the catalogue for the names, the free
-    /// catalogues for the credits.
+    /// Where the answers came from, for the line under the button.
     pub sources: Vec<String>,
-    /// The catalogue rows the user can pick from when the first guess is wrong.
-    pub candidates: Vec<crate::model::SearchTrack>,
     /// Set when nothing was found, so the sheet can say why.
     pub note: String,
 }
 
 /// Builds the change list from what the file has and what the catalogues say.
 ///
-/// The catalogue wins for the three names a listener reads (title, artist,
-/// album); the free catalogues fill the credits it does not carry (label,
-/// composer, ISRC, year, genre, numbering). A field that would not change is
-/// left out, so the sheet never asks the user to confirm a no-op.
-pub fn propose(
-    current: &crate::library::LibraryTrack,
-    candidate: Option<&crate::model::SearchTrack>,
-    external: &TagSuggestion,
-) -> MetadataProposal {
+/// A field that would not change is left out, so the sheet never asks the user
+/// to confirm a no-op.
+pub fn propose(current: &crate::library::LibraryTrack, external: &TagSuggestion) -> MetadataProposal {
     let mut proposal = MetadataProposal::default();
     let mut patch = serde_json::Map::new();
     // The patch goes back through `TagPatch`, whose numeric fields are numbers:
@@ -566,36 +591,25 @@ pub fn propose(
     };
     let text = |value: Option<String>| value.map(|value| (value.clone(), serde_json::json!(value)));
 
-    // The catalogue answers last, not first: its names are whatever the uploader
-    // typed, while MusicBrainz and iTunes agree on a spelling far more often. A
-    // field only the catalogue has still gets filled.
-    let (title, artist, album) = match candidate {
-        Some(track) => (
-            Some(track.title.clone()),
-            Some(track.artist.clone()),
-            Some(track.album.clone()),
-        ),
-        None => (None, None, None),
-    };
     let mut diffs = Vec::new();
     push(
         "title",
         current.title.clone(),
-        text(external.title.clone().or(title)),
+        text(external.title.clone()),
         &mut patch,
         &mut diffs,
     );
     push(
         "artist",
         current.artist.clone(),
-        text(external.artist.clone().or(artist)),
+        text(external.artist.clone()),
         &mut patch,
         &mut diffs,
     );
     push(
         "album",
         current.album.clone(),
-        text(external.album.clone().or(album)),
+        text(external.album.clone()),
         &mut patch,
         &mut diffs,
     );
@@ -679,106 +693,10 @@ pub fn propose(
         }
     }
 
-    // The catalogue page is worth keeping in the comment: it is how a later
-    // quality pass finds the track again without searching for it. It is offered
-    // as a row like every other field, so a hand-written note is seen being
-    // replaced instead of vanishing in a silent write. Only alongside a real
-    // change, though: a file whose tags already match is left alone.
-    if let Some(track) = candidate {
-        if !diffs.is_empty() && !track.link.is_empty() {
-            push(
-                "comment",
-                current.comment.clone(),
-                text(Some(track.link.clone())),
-                &mut patch,
-                &mut diffs,
-            );
-        }
-    }
-
     proposal.diffs = diffs;
     proposal.patch = serde_json::Value::Object(patch);
-    let mut sources = external.sources.clone();
-    if candidate.is_some() {
-        // Last in the list, matching the order the fields were filled in.
-        sources.push("Яндекс".to_string());
-    }
-    proposal.sources = sources;
+    proposal.sources = external.sources.clone();
     proposal
-}
-
-/// Picks the catalogue row that matches a file.
-///
-/// Duration is the only hard signal a tag block gives: a cover version of the
-/// same song is minutes off, while the right recording is within a second. The
-/// title is compared case-folded so a differently capitalised name still matches.
-pub fn best_candidate(
-    entry: &crate::library::LibraryTrack,
-    tracks: &[crate::model::SearchTrack],
-) -> Option<crate::model::SearchTrack> {
-    let title = normalise(&entry.title);
-    let artist = normalise(&entry.artist);
-    let mut best: Option<(i64, crate::model::SearchTrack)> = None;
-    for track in tracks {
-        let same_title = normalise(&track.title) == title;
-        // A same-length cover by another band is a different recording, and
-        // overwriting the tags with it is worse than offering nothing.
-        let same_artist = artist.is_empty() || same_artist(&artist, &normalise(&track.artist));
-        if !same_title || !same_artist {
-            continue;
-        }
-        let delta = if entry.duration_ms > 0 && track.duration_ms > 0 {
-            entry.duration_ms.abs_diff(track.duration_ms) as i64
-        } else {
-            0
-        };
-        // More than five seconds apart is another recording, not this one.
-        if delta > 5000 {
-            continue;
-        }
-        if best.as_ref().map(|(value, _)| delta < *value).unwrap_or(true) {
-            best = Some((delta, track.clone()));
-        }
-    }
-    best.map(|(_, track)| track)
-}
-
-/// Whether the catalogue artist is the same act as the file's artist.
-///
-/// Equal after dropping a featured credit, not merely contained: "Band" sits
-/// inside "Band Karaoke" and inside "Nirvana Tribute Band", and either of those
-/// is a different act whose tags must not replace this file's.
-fn same_artist(artist: &str, candidate: &str) -> bool {
-    fn main_act(value: &str) -> &str {
-        let head = [" feat ", " feat. ", " ft. ", " vs ", " and ", " & "]
-            .iter()
-            .filter_map(|marker| value.split(marker).next())
-            .min_by_key(|head| head.len())
-            .unwrap_or(value);
-        head.trim()
-    }
-    main_act(artist) == main_act(candidate)
-}
-
-/// Case- and punctuation-insensitive form, for comparing names.
-///
-/// A tag block and a catalogue disagree about "feat.", dashes and capital
-/// letters far more often than they disagree about the song.
-fn normalise(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut space = false;
-    for ch in value.chars().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() {
-            if space && !out.is_empty() {
-                out.push(' ');
-            }
-            space = false;
-            out.push(ch);
-        } else {
-            space = true;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -794,39 +712,6 @@ mod tests {
         }
     }
 
-    fn track(title: &str, duration: u64) -> crate::model::SearchTrack {
-        crate::model::SearchTrack {
-            title: title.into(),
-            artist: "Band".into(),
-            album: "Record".into(),
-            duration_ms: duration,
-            link: "https://music.yandex.ru/album/1/track/2".into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_candidate_is_matched_by_duration_and_title() {
-        let entry = row("Song", "Band", 200_000);
-        // The right recording is within a second; a cover version is not.
-        let near = track("Song", 200_500);
-        let cover = track("Song", 245_000);
-        let picked = best_candidate(&entry, &[cover.clone(), near.clone()]).expect("a match");
-        assert_eq!(picked.duration_ms, 200_500);
-        // Nothing within five seconds means no candidate at all.
-        assert!(best_candidate(&entry, &[cover]).is_none());
-
-        // The same length by another band is another recording: a tag rewrite
-        // must not replace the file's identity with a cover version.
-        let other = crate::model::SearchTrack {
-            title: "Song".into(),
-            artist: "Another Group".into(),
-            duration_ms: 200_000,
-            ..Default::default()
-        };
-        assert!(best_candidate(&entry, &[other]).is_none());
-    }
-
     #[test]
     fn the_proposal_lists_only_real_changes() {
         let entry = row("Song", "Band", 200_000);
@@ -838,14 +723,15 @@ mod tests {
             sources: vec!["MusicBrainz".into()],
             ..Default::default()
         };
-        let proposal = propose(&entry, Some(&track("Song", 200_000)), &external);
+        let proposal = propose(&entry, &external);
         let fields: Vec<&str> = proposal
             .diffs
             .iter()
             .map(|diff| diff.field.as_str())
             .collect();
-        assert_eq!(fields, vec!["album", "genre", "year", "comment"]);
-        assert_eq!(proposal.patch["album"], "Record");
+        assert_eq!(fields, vec!["genre", "year"]);
+        // A value the file already carries is not offered again.
+        assert!(proposal.patch.get("artist").is_none());
         // Numbers are numbers: the patch is fed back into `TagPatch`, and a
         // string there fails deserialisation and takes the whole write with it.
         assert_eq!(proposal.patch["year"], 1991);
@@ -853,44 +739,30 @@ mod tests {
         let parsed: crate::library::TagPatch =
             serde_json::from_value(proposal.patch.clone()).expect("the patch must deserialize");
         assert_eq!(parsed.year, Some(Some(1991)));
-        assert_eq!(parsed.album.as_deref(), Some("Record"));
-        // The catalogue is named last, in the order its answers were used.
-        assert_eq!(proposal.sources, vec!["MusicBrainz", "Яндекс"]);
+        assert_eq!(proposal.sources, vec!["MusicBrainz"]);
     }
 
     #[test]
-    fn the_free_catalogues_beat_the_uploaders_typing() {
-        // The catalogue title is whatever the uploader typed; a free catalogue
-        // that knows the release spells it the way the label does. The catalogue
-        // is the fallback, not the first word.
+    fn the_free_catalogues_beat_the_files_own_spelling() {
         let entry = row("Song", "Band", 200_000);
         let external = TagSuggestion {
             title: Some("Song (Remastered 2011)".into()),
             sources: vec!["MusicBrainz".into()],
             ..Default::default()
         };
-        let proposal = propose(&entry, Some(&track("Song", 200_000)), &external);
+        let proposal = propose(&entry, &external);
         let title = proposal
             .diffs
             .iter()
             .find(|diff| diff.field == "title")
             .expect("the title must be offered");
         assert_eq!(title.after, "Song (Remastered 2011)");
-
-        // A field no free catalogue has still comes from the catalogue.
-        let album = proposal
-            .diffs
-            .iter()
-            .find(|diff| diff.field == "album")
-            .expect("the album must be offered");
-        assert_eq!(album.after, "Record");
     }
 
     #[test]
     fn a_file_with_nothing_to_change_gets_an_empty_proposal() {
-        let mut entry = row("Song", "Band", 200_000);
-        entry.album = "Record".into();
-        let proposal = propose(&entry, Some(&track("Song", 200_000)), &TagSuggestion::default());
+        let entry = row("Song", "Band", 200_000);
+        let proposal = propose(&entry, &TagSuggestion::default());
         assert!(proposal.diffs.is_empty());
         assert_eq!(proposal.patch, serde_json::json!({}));
     }
