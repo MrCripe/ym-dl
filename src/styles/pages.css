@@ -1128,6 +1128,16 @@
 
 /* The library-wide quality upgrade: one line under the header, so the count and
    the track in flight are readable while the list below keeps working. */
+/* Selection actions that stay on screen: select-all, find metadata, add lyrics.
+   They sit above the list, where the list begins. */
+.lib-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
 .lib-upgrade {
   display: flex;
   align-items: center;

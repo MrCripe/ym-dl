@@ -281,12 +281,12 @@ async fn lrclib_query(http: &reqwest::Client, title: &str, artist: &str) -> Vec<
 }
 
 async fn lrclib(http: &reqwest::Client, track: &Track, want_synced: bool) -> Option<LyricsText> {
-    // Both databases in one round: the timed one and the plain one used to be
-    // asked one after another, which is where the extra second of waiting came
-    // from. The loose search still runs alone — it costs a second request on the
-    // rate-limited host, so it is only worth it when the exact lookup missed.
-    let (exact, plain) = tokio::join!(lrclib_get(http, track), ovh(http, track));
-    if let Some(record) = exact {
+    // A chain, not a race. lrclib answers in a third of a second and has the
+    // timed text; lyrics.ovh takes three to four seconds on a hit and seven on a
+    // miss. Running them together meant every lookup paid the slow one's price
+    // even when the fast one had already answered, so the slow one is asked only
+    // after the other two have missed.
+    if let Some(record) = lrclib_get(http, track).await {
         if let Some(text) = record.into_text(want_synced) {
             return Some(text);
         }
@@ -294,7 +294,7 @@ async fn lrclib(http: &reqwest::Client, track: &Track, want_synced: bool) -> Opt
     if let Some(text) = lrclib_search(http, track, want_synced).await {
         return Some(text);
     }
-    plain
+    ovh(http, track).await
 }
 
 /// Plain lyrics from the second open database.
@@ -325,6 +325,9 @@ async fn ovh(http: &reqwest::Client, track: &Track) -> Option<LyricsText> {
             urlencode(title)
         ))
         .header(reqwest::header::USER_AGENT, LRCLIB_AGENT)
+        // Seven seconds on a miss is its normal answer; the client-wide timeout
+        // of fifteen would hold a whole batch on a host that went quiet.
+        .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
         .ok()?;
@@ -492,12 +495,12 @@ pub async fn candidates(
         }
     };
     // A source that hangs must not hold the list: the picker would sit empty
-    // while the others already answered.
-    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
-    let (catalogue, exact, plain, searched) = tokio::join!(
+    // while the others already answered. Four seconds is several times a normal
+    // answer and still short enough to be a glance rather than a wait.
+    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(4);
+    let (catalogue, exact, searched) = tokio::join!(
         async { tokio::time::timeout(DEADLINE, yandex_fut).await.ok().flatten() },
         async { tokio::time::timeout(DEADLINE, lrclib_get(http, track)).await.ok().flatten() },
-        async { tokio::time::timeout(DEADLINE, ovh(http, track)).await.ok().flatten() },
         async {
             tokio::time::timeout(DEADLINE, lrclib_search(http, track, true))
                 .await
@@ -505,6 +508,18 @@ pub async fn candidates(
                 .flatten()
         },
     );
+    // lyrics.ovh is asked only when the other three came back empty. It is the
+    // slowest of them by an order of magnitude — three to four seconds even when
+    // it has the words, seven when it does not — and it was the reason the
+    // picker sat for seconds on tracks lrclib had already answered.
+    let plain = if catalogue.is_none() && exact.is_none() && searched.is_none() {
+        tokio::time::timeout(DEADLINE, ovh(http, track))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     // Every source the picker asked is listed, including the ones that came back
     // empty: a row that says "not found" tells the user the app looked, which a
     // row that is simply missing does not.

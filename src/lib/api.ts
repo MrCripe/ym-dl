@@ -377,8 +377,10 @@ export const api = {
   /// What the catalogues would change. Reads only: nothing is written until
   /// the confirmed patch goes back through `libraryUpdate`.
   /// `source` is "" for every free catalogue, otherwise the one to ask.
-  trackMetadataPreview: (id: number, source = "") =>
-    call<MetadataProposal>("track_metadata_preview", { id, source }),
+  /// `quick` is for a pass over many files: MusicBrainz is then skipped when its
+  /// rate-limit slot is busy instead of queueing a second per track.
+  trackMetadataPreview: (id: number, source = "", quick = false) =>
+    call<MetadataProposal>("track_metadata_preview", { id, source, quick }),
   /// Every lyrics text on offer for one file, with the sources that missed.
   lyricsCandidates: (id: number) => call<LyricsCandidate[]>("lyrics_candidates", { id }),
 };

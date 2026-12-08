@@ -528,7 +528,10 @@ pub async fn suggest(
     // that long: the sheet sat on "ищу" while two of the three had already
     // replied. Six seconds is far beyond a normal answer and still short enough
     // that a dead source costs a glance, not a wait.
-    const DEADLINE: Duration = Duration::from_secs(6);
+    // Measured against the three services: MusicBrainz answers in about half a
+    // second, Deezer and iTunes in well under one. Four seconds is eight times a
+    // normal answer, and short enough that a blocked host costs a glance.
+    const DEADLINE: Duration = Duration::from_secs(4);
     let (mb, dz, it) = tokio::join!(
         async {
             if ask_mb {

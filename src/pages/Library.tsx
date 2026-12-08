@@ -108,6 +108,9 @@ export default function Library() {
   const togglePicked = useApp((state) => state.togglePicked);
   const setPicked = useApp((state) => state.setPicked);
   const clearPicked = useApp((state) => state.clearPicked);
+  /// Every row on screen is ticked, so the select-all button offers the
+  /// opposite: a second click on it means "take them all back".
+  const allPicked = tracks.length > 0 && tracks.every((track) => picked.has(track.id));
   /// A drag across the list sets one value on every row it touches. The value
   /// is decided by the first row: pressing an empty box selects, pressing a
   /// filled one clears the whole run.
@@ -427,11 +430,23 @@ export default function Library() {
     setBulk({ kind, done: 0, total: chosen.length });
     let changed = 0;
     let failed = 0;
-    try {
-      for (const [index, track] of chosen.entries()) {
+    let done = 0;
+    // Four lookups at a time. One at a time is why a selection of forty tracks
+    // sat there for a minute: every track costs two round trips, and the
+    // catalogues answer in parallel anyway. Four is far below what any of them
+    // calls a burst, and the pass still writes each file as it goes, so an
+    // interrupted run keeps what it already found.
+    const cursor = { next: 0 };
+    const worker = async () => {
+      for (;;) {
+        const index = cursor.next++;
+        if (index >= chosen.length) return;
+        const track = chosen[index];
         try {
           if (kind === "meta") {
-            const proposal = await api.trackMetadataPreview(track.id);
+            // `quick`: MusicBrainz is skipped when its one-per-second slot is
+            // busy instead of queueing the whole pass behind it.
+            const proposal = await api.trackMetadataPreview(track.id, "", true);
             if (proposal.diffs.length) {
               await api.libraryUpdate(track.id, proposal.patch);
               changed += 1;
@@ -451,8 +466,12 @@ export default function Library() {
         } catch {
           failed += 1;
         }
-        setBulk({ kind, done: index + 1, total: chosen.length });
+        done += 1;
+        setBulk({ kind, done, total: chosen.length });
       }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, chosen.length) }, () => worker()));
       toast(
         t(kind === "meta" ? "lib.bulkMetaDone" : "lib.bulkLyricsDone", {
           count: changed,
@@ -608,24 +627,6 @@ export default function Library() {
             <Button
               variant="tonal"
               size="compact"
-              icon="auto_fix_high"
-              disabled={Boolean(bulk) || Boolean(upgradeJob?.running)}
-              onClick={() => void runBulk("meta")}
-            >
-              {t("lib.findMetaPicked")}
-            </Button>
-            <Button
-              variant="tonal"
-              size="compact"
-              icon="subtitles"
-              disabled={Boolean(bulk) || Boolean(upgradeJob?.running)}
-              onClick={() => void runBulk("lyrics")}
-            >
-              {t("lib.findLyricsPicked")}
-            </Button>
-            <Button
-              variant="tonal"
-              size="compact"
               icon="queue_music"
               onClick={() => {
                 const queue = useApp.getState();
@@ -711,6 +712,43 @@ export default function Library() {
             variant="tonal"
             onClick={() => setDescending(!descending)}
           />
+        </div>
+
+        {/* The three actions that work on a selection, always on screen: the
+            bar that appears once something is ticked is where they used to
+            live, and a button nobody can see is a button nobody uses. */}
+        <div className="lib-bulk-bar">
+          <Button
+            variant="text"
+            size="compact"
+            icon={allPicked ? "deselect" : "select_all"}
+            disabled={!tracks.length}
+            onClick={() =>
+              allPicked
+                ? clearPicked()
+                : useApp.setState({ picked: new Set(tracks.map((track) => track.id)) })
+            }
+          >
+            {allPicked ? t("home.selectNone") : t("home.selectAll")}
+          </Button>
+          <Button
+            variant="tonal"
+            size="compact"
+            icon="auto_fix_high"
+            disabled={!picked.size || Boolean(bulk) || Boolean(upgradeJob?.running)}
+            onClick={() => void runBulk("meta")}
+          >
+            {t("lib.findMetaPicked")}
+          </Button>
+          <Button
+            variant="tonal"
+            size="compact"
+            icon="subtitles"
+            disabled={!picked.size || Boolean(bulk) || Boolean(upgradeJob?.running)}
+            onClick={() => void runBulk("lyrics")}
+          >
+            {t("lib.findLyricsPicked")}
+          </Button>
         </div>
 
         {loading && !tracks.length ? (

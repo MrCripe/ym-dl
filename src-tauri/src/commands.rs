@@ -1045,6 +1045,9 @@ pub async fn track_metadata_preview(
     // Which catalogue to ask: "" for all of them, otherwise the id the sheet's
     // dropdown names.
     source: String,
+    // Set by a pass over many files: MusicBrainz is skipped when its rate-limit
+    // slot is busy, so a batch never queues a second per track on the gate.
+    quick: bool,
 ) -> Result<crate::metadata::MetadataProposal, String> {
     let entry = tauri::async_runtime::spawn_blocking(move || crate::library::get(id))
         .await
@@ -1056,7 +1059,7 @@ pub async fn track_metadata_preview(
     // there answers with the very values the file already carries, and the round
     // trip was half the wait. Free catalogues are the only source here.
     let external =
-        crate::metadata::suggest(state.external(), &entry.artist, &entry.title, &source, false)
+        crate::metadata::suggest(state.external(), &entry.artist, &entry.title, &source, quick)
         .await;
     let mut proposal = crate::metadata::propose(&entry, &external);
     if proposal.diffs.is_empty() {
