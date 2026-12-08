@@ -590,52 +590,6 @@ export default function Library() {
           </div>
         </div>
 
-        {picked.size > 0 ? (
-          <div className="lib-picked-bar animate-in">
-            <span className="md-body-sm">
-              {t("lib.picked", { count: picked.size })}
-            </span>
-            <Button
-              variant="tonal"
-              size="compact"
-              icon="play_arrow"
-              onClick={() => {
-                const chosen = tracks.filter((track) => picked.has(track.id));
-                if (chosen.length) useApp.getState().setPlaying(chosen[0], chosen);
-                clearPicked();
-              }}
-            >
-              {t("lib.playPicked")}
-            </Button>
-            <Button
-              variant="danger-tonal"
-              size="compact"
-              icon="delete"
-              onClick={() => setDeletingMany(true)}
-            >
-              {t("lib.deletePicked")}
-            </Button>
-            <Button
-              variant="tonal"
-              size="compact"
-              icon="queue_music"
-              onClick={() => {
-                const queue = useApp.getState();
-                let added = 0;
-                for (const track of tracks.filter((entry) => picked.has(entry.id))) {
-                  if (queue.addToQueue(track)) added += 1;
-                }
-                toast(
-                  added ? t("lib.queued", { count: added }) : t("lib.alreadyQueuedAll"),
-                  added ? "success" : "info",
-                );
-                clearPicked();
-              }}
-            >
-              {t("lib.addPickedToQueue")}
-            </Button>
-          </div>
-        ) : null}
 
         {bulk ? (
           <div className="lib-upgrade animate-in">
@@ -745,6 +699,55 @@ export default function Library() {
           >
             {t("lib.upgradeAll")}
           </Button>
+          {/* What can be done with the selection, in the same row: a separate
+              bar that appeared only once something was ticked moved everything
+              under the cursor. The buttons stay, disabled, and the count sits at
+              the end where the row ends. */}
+          <Button
+            variant="tonal"
+            size="compact"
+            icon="play_arrow"
+            disabled={!picked.size}
+            onClick={() => {
+              const chosen = tracks.filter((track) => picked.has(track.id));
+              if (chosen.length) useApp.getState().setPlaying(chosen[0], chosen);
+              clearPicked();
+            }}
+          >
+            {t("lib.playPicked")}
+          </Button>
+          <Button
+            variant="tonal"
+            size="compact"
+            icon="queue_music"
+            disabled={!picked.size}
+            onClick={() => {
+              const queue = useApp.getState();
+              let added = 0;
+              for (const track of tracks.filter((entry) => picked.has(entry.id))) {
+                if (queue.addToQueue(track)) added += 1;
+              }
+              toast(
+                added ? t("lib.queued", { count: added }) : t("lib.alreadyQueuedAll"),
+                added ? "success" : "info",
+              );
+              clearPicked();
+            }}
+          >
+            {t("lib.addPickedToQueue")}
+          </Button>
+          <Button
+            variant="danger-tonal"
+            size="compact"
+            icon="delete"
+            disabled={!picked.size}
+            onClick={() => setDeletingMany(true)}
+          >
+            {t("lib.deletePicked")}
+          </Button>
+          <span className="lib-picked-count">
+            {picked.size ? t("lib.picked", { count: picked.size }) : t("lib.pickedNone")}
+          </span>
         </div>
 
         {loading && !tracks.length ? (

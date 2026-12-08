@@ -1138,6 +1138,15 @@
   margin-bottom: 12px;
 }
 
+/* The count closes the row: it answers "what does this button act on" at the
+   end of the line, where the reading stops. */
+.lib-picked-count {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
 .lib-upgrade {
   display: flex;
   align-items: center;
@@ -1290,6 +1299,16 @@
    toasts land on the banner. */
 .toast-host[data-raised][data-player] {
   bottom: 180px;
+}
+
+/* While a sheet is open the bar rises over the scrim: the sheet is usually
+   what started the playback, and a bar under the dimming layer cannot be
+   paused. The full-screen pages (track page 90, now playing 95) stay above
+   both, so this only lifts the bar past the modal layer.
+   The scrim already reserves room at the bottom for it. */
+body[data-sheet] .player-bar,
+body[data-sheet] .player-panels {
+  z-index: 101;
 }
 
 .player-bar {
@@ -2384,17 +2403,6 @@
   opacity: 1;
 }
 
-.lib-picked-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 0 0 14px;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-}
 
 .track-menu {
   position: fixed;
@@ -2847,7 +2855,10 @@
      and the card grows past the window instead of scrolling its body. */
   grid-template-rows: minmax(0, 1fr);
   place-items: center;
-  padding: 32px;
+  /* Room at the bottom for the player bar, which sits above this layer: a
+     card whose last rows end under the bar looks cut off, and its body cannot
+     be scrolled past an element that is not part of it. */
+  padding: 32px 32px 108px;
   background: color-mix(in srgb, #000 55%, transparent);
   animation: fade-in var(--dur-short4) var(--ease-standard) both;
 }

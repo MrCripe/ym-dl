@@ -369,10 +369,10 @@ pub async fn search_music(
         return Ok(SearchResults::default());
     }
     let client = state.client().map_err(|error| format!("{error:#}"))?;
-    // Four tracks per section fill the two columns the results screen uses, plus
-    // one row of each shelf; the cover cap covers all of them.
-    client
-        .search(trimmed, 8, 8 + 6 + 6 + 6)
+    // Eight rows per section: the two track columns and one row of each shelf.
+    // The cover budget has to cover all four sections — it used to stop short,
+    // and the last cards of the shelves stayed grey with no picture at all.
+    client.search(trimmed, 8, 8 * 4)
         .await
         .map_err(|error| format!("{error:#}"))
 }
@@ -444,16 +444,30 @@ pub async fn catalog_page(
                 .filter(|name| !name.is_empty())
                 .or(client.artist_name(&safe).await)
                 .unwrap_or_default();
-            let cover = match brief.as_ref().and_then(|artist| {
-                artist.cover_uri.clone().or_else(|| artist.op_image.clone())
-            }) {
-                Some(uri) => client
-                    .cover(&uri, "400x400")
-                    .await
-                    .ok()
-                    .map(|bytes| crate::image::data_url(&bytes)),
-                None => None,
-            };
+            // The artist payload carries the picture in one of three fields,
+            // and which one is filled depends on the artist: `coverUri` for
+            // most, a `cover` object for the ones the search returns, an `op`
+            // image for the rest. Trying them in order is what stops a circle
+            // from staying empty for a well-known act.
+            let mut candidates: Vec<String> = Vec::new();
+            if let Some(artist) = brief.as_ref() {
+                if let Some(uri) = artist.cover_uri.clone() {
+                    candidates.push(uri);
+                }
+                if let Some(uri) = artist.cover.as_ref().and_then(|cover| cover.uri.clone()) {
+                    candidates.push(uri);
+                }
+                if let Some(uri) = artist.op_image.clone() {
+                    candidates.push(uri);
+                }
+            }
+            let mut cover = None;
+            for uri in candidates {
+                if let Ok(bytes) = client.cover(&uri, "400x400").await {
+                    cover = Some(crate::image::data_url(&bytes));
+                    break;
+                }
+            }
             // Ten popular tracks, which is what the reference client shows
             // before "all tracks". Their own covers are the album covers, so
             // each row carries a picture of the release it belongs to.
@@ -478,6 +492,10 @@ pub async fn catalog_page(
                     }
                 }
             }
+            // Some artists have no picture of their own at all. The cover of
+            // their best-known release is what the catalogue shows in that case,
+            // and an empty circle reads as a broken image instead.
+            let cover = cover.or_else(|| tracks.first().and_then(|row| row.cover.clone()));
             let mut albums = Vec::new();
             if let Ok(found) = client.artist_albums(&safe, 0).await {
                 for album in found.albums.into_iter().take(12) {

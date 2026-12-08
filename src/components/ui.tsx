@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { ICON_FALLBACK, ICON_NAMES } from "../lib/icons";
@@ -387,6 +387,11 @@ export function useModalFocus<T extends HTMLElement>() {
  * `children` is the card content; the caller keeps its own head and foot so a
  * sheet can lay its actions out the way its content needs.
  */
+/// How many sheets are open right now. A sheet that opens another one (the
+/// library's menu opens the tag editor) must not clear the marker when the
+/// first one unmounts.
+let openSheets = 0;
+
 export function Modal({
   label,
   onClose,
@@ -400,6 +405,17 @@ export function Modal({
   wide?: boolean;
 }) {
   const card = useModalFocus<HTMLDivElement>();
+  // The player bar rises above the scrim while a sheet is open: the sheet is
+  // often what started the playback, and a bar buried under the dimming layer
+  // cannot be paused. Full-screen pages keep their own higher layer.
+  useEffect(() => {
+    openSheets += 1;
+    document.body.dataset.sheet = "1";
+    return () => {
+      openSheets -= 1;
+      if (openSheets === 0) delete document.body.dataset.sheet;
+    };
+  }, []);
   return createPortal(
     <div
       className="modal-scrim"
