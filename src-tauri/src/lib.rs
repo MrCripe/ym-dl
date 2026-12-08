@@ -213,6 +213,7 @@ pub fn run() {
             commands::censor_refresh,
             commands::preview_audio,
             commands::account_info,
+            commands::catalog_page,
             commands::start_download,
             commands::stop_download,            commands::pause_download,
             commands::history,

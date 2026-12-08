@@ -212,6 +212,17 @@ impl Client {
         .await
     }
 
+    /// The artist as the catalogue describes them, for the artist page.
+    pub async fn artist_brief(&self, id: &str) -> Option<Artist> {
+        #[derive(serde::Deserialize)]
+        struct Brief {
+            #[serde(default)]
+            artist: Option<Artist>,
+        }
+        let brief: Result<Brief> = self.get(&format!("/artists/{id}/brief-info"), &[]).await;
+        brief.ok().and_then(|b| b.artist)
+    }
+
     pub async fn artist_name(&self, id: &str) -> Option<String> {
         #[derive(serde::Deserialize)]
         struct Brief {

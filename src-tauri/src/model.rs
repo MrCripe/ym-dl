@@ -397,6 +397,29 @@ pub struct SearchCard {
     pub round: bool,
 }
 
+/// One catalogue page opened from a search result: a track, an album or an
+/// artist. The same shape covers all three, so the sheet in the UI has one
+/// layout instead of three that drift apart.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPage {
+    /// "track", "album" or "artist".
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    /// The line under the title: the artist, or the artist and the year.
+    pub subtitle: String,
+    /// What kind of release this is, as the reference client labels it.
+    pub label: String,
+    pub cover: Option<String>,
+    pub year: Option<i32>,
+    pub tracks: Vec<SearchTrack>,
+    /// An artist page lists the releases; a track and an album leave it empty.
+    pub albums: Vec<SearchCard>,
+    /// The page address, so "download everything" uses the resolver.
+    pub link: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {

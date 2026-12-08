@@ -3165,75 +3165,162 @@
   background: color-mix(in srgb, var(--on-surface) 7%, transparent);
 }
 
-/* The sheet a search result opens: cover and credits on the left of the
-   eye, the preview under them, the actions last. */
-.sheet-track {
+/* The catalogue page a search result opens: the picture and the credits, then
+   the tracks. It is the layout the reference client uses, which is why the
+   cover is large and the action row sits under the title. */
+.page-head {
   display: flex;
-  gap: 16px;
+  gap: 20px;
   align-items: flex-end;
-  margin-bottom: 16px;
+  margin-bottom: 20px;
 }
 
-.sheet-cover {
-  width: 132px;
-  height: 132px;
-  flex: 0 0 132px;
+.page-cover {
+  width: 168px;
+  height: 168px;
+  flex: 0 0 168px;
   border-radius: var(--radius-md);
   object-fit: cover;
   background: var(--surface-high);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
 }
 
-.sheet-cover.placeholder {
+/* An artist is a face, not a release: the circle is the distinction the whole
+   catalogue makes, and a square here would read as an album. */
+.page-cover.round {
+  border-radius: var(--radius-full);
+}
+
+.page-cover.placeholder {
   display: grid;
   place-items: center;
   color: var(--on-surface-variant);
 }
 
-.sheet-text {
+.page-text {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
-.sheet-title {
-  font-size: 22px;
+.page-kind {
+  font-size: 12px;
   font-weight: 600;
-  line-height: 28px;
-}
-
-.sheet-artist {
-  font-size: 15px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--on-surface-variant);
 }
 
-.sheet-player {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-container);
+.page-title {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 40px;
+  letter-spacing: -0.02em;
 }
 
-.sheet-progress {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1 1 auto;
-  min-width: 0;
+.page-sub {
+  font-size: 14px;
+  color: var(--on-surface-variant);
 }
 
-.sheet-progress .slider {
-  flex: 1 1 auto;
-}
-
-.sheet-actions {
+.page-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 16px;
+  margin-top: 10px;
+}
+
+.page-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.page-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--dur-short2) var(--ease-standard);
+}
+
+.page-track:hover {
+  background: color-mix(in srgb, var(--on-surface) 6%, transparent);
+}
+
+.page-track.active {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+/* The row's own play button appears on hover and stays visible while it is the
+   track being heard: a permanent button on every row of a fifty-track album is
+   a wall of triangles. */
+.page-track-play {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+}
+
+.page-track:hover .page-track-play,
+.page-track.active .page-track-play {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  color: var(--primary);
+}
+
+.page-track-index {
+  width: 18px;
+  flex: 0 0 18px;
+  font-size: 12px;
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.page-track-cover {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  background: var(--surface-high);
+}
+
+.page-track-cover.placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--on-surface-variant);
+}
+
+.page-albums {
+  margin-top: 20px;
+}
+
+.sheet-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px 0;
+}
+
+/* The preview strip: how far the track is, and a way to stop it. */
+.sheet-now {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 20px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--outline-variant) 40%, transparent);
 }
 
 .search-shelf {

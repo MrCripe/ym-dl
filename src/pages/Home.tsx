@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
-import { api, type SearchResults, type SearchTrack } from "../lib/api";
+import { api, type SearchResults } from "../lib/api";
 import { linksIn, useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
 import { Badge, Button, Checkbox, Icon, IconButton, TextField } from "../components/ui";
 import DownloadQueue from "../components/DownloadQueue";
-import SearchSheet from "../components/SearchSheet";
+import CatalogSheet, { pageOf } from "../components/CatalogSheet";
 
 /**
  * Search results, laid out the way the reference client does it: the top tracks
@@ -21,8 +21,10 @@ function SearchResultsPanel({
 }: {
   results: SearchResults;
   onPick: (link: string) => void;
-  /// A track opens its own sheet; a shelf card is a link and resolves.
-  onOpen: (track: SearchTrack) => void;
+  /// Every row and every card opens its own page: a track, an album, an
+  /// artist. Resolving a link straight away skipped the step where the user
+  /// looks at what they found.
+  onOpen: (kind: string, id: string) => void;
 }) {
   const t = useT();
   const empty =
@@ -53,7 +55,7 @@ function SearchResultsPanel({
                 key={track.id}
                 type="button"
                 className="search-track"
-                onClick={() => onOpen(track)}
+                onClick={() => onOpen("track", track.id)}
               >
                 {track.cover ? (
                   <img className="search-cover" src={track.cover} alt="" />
@@ -85,7 +87,11 @@ function SearchResultsPanel({
                   key={card.link}
                   type="button"
                   className="shelf-card"
-                  onClick={() => onPick(card.link)}
+                  onClick={() => {
+                    const page = pageOf(card.link);
+                    if (page) onOpen(page.kind, page.id);
+                    else onPick(card.link);
+                  }}
                 >
                   {card.cover ? (
                     <img
@@ -152,7 +158,7 @@ export default function Home() {
   const [url, setUrl] = useState(settings?.lastUrl ?? "");
   const [hits, setHits] = useState<SearchResults | null>(null);
   /// The result whose sheet is open: credits, preview and the actions.
-  const [sheet, setSheet] = useState<SearchTrack | null>(null);
+  const [sheet, setSheet] = useState<{ kind: string; id: string } | null>(null);
   const [searching, setSearching] = useState(false);
   // Narrows the list that was just resolved: a hundred-track playlist is
   // impossible to work with until a word filters it down.
@@ -350,7 +356,7 @@ export default function Home() {
                 setHits(null);
                 void resolve(link);
               }}
-              onOpen={setSheet}
+              onOpen={(kind, id) => setSheet({ kind, id })}
             />
           ) : null}
 
@@ -541,19 +547,20 @@ export default function Home() {
       </div>
 
       {sheet ? (
-        <SearchSheet
-          track={sheet}
+        <CatalogSheet
+          kind={sheet.kind}
+          id={sheet.id}
           onClose={() => setSheet(null)}
-          onDownload={(track) => {
+          onDownload={(link) => {
             // Queued first, then started: the queue is the one place that knows
             // how to turn a link into a job, and a second path would be a second
             // set of rules for the same thing.
             void (async () => {
-              await addLinks(track.link);
+              await addLinks(link);
               await useApp.getState().start();
             })();
           }}
-          onQueue={(track) => void addLinks(track.link)}
+          onQueue={(link) => void addLinks(link)}
         />
       ) : null}
     </div>

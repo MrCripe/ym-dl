@@ -576,15 +576,6 @@ export default function Library() {
             </p>
           </div>
           <div className="row">
-            <Button
-              variant="tonal"
-              size="compact"
-              icon="system_update"
-              disabled={Boolean(upgradeJob?.running) || !tracks.length}
-              onClick={() => void startUpgradeAll()}
-            >
-              {t("lib.upgradeAll")}
-            </Button>
             <Button variant="tonal" size="compact" icon="search" onClick={() => void scan()}>
               {t("lib.scan")}
             </Button>
@@ -642,13 +633,6 @@ export default function Library() {
               }}
             >
               {t("lib.addPickedToQueue")}
-            </Button>
-            <Button
-              variant="text"
-              size="compact"
-              onClick={clearPicked}
-            >
-              {t("lib.clearPicked")}
             </Button>
           </div>
         ) : null}
@@ -748,6 +732,18 @@ export default function Library() {
             onClick={() => void runBulk("lyrics")}
           >
             {t("lib.findLyricsPicked")}
+          </Button>
+          {/* The quality pass belongs with the other work that runs over a
+              selection: it is the same kind of action, and the header keeps
+              only what acts on the whole library at once. */}
+          <Button
+            variant="tonal"
+            size="compact"
+            icon="system_update"
+            disabled={Boolean(upgradeJob?.running) || !tracks.length}
+            onClick={() => void startUpgradeAll()}
+          >
+            {t("lib.upgradeAll")}
           </Button>
         </div>
 

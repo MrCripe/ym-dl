@@ -107,6 +107,21 @@ export type SearchResults = {
   playlists: SearchCard[];
 };
 
+/// A catalogue page opened from a search result.
+export type CatalogPage = {
+  kind: "track" | "album" | "artist";
+  id: string;
+  title: string;
+  subtitle: string;
+  /// "Альбом", "Сингл", "Исполнитель" — the word above the title.
+  label: string;
+  cover: string | null;
+  year: number | null;
+  tracks: SearchTrack[];
+  albums: SearchCard[];
+  link: string;
+};
+
 export type TrackState = {
   index: number;
   id: string;
@@ -330,6 +345,9 @@ export const api = {
   /// A local copy of one catalogue track, for the preview player in the search
   /// sheet. Fetched once per track and reused afterwards.
   previewAudio: (id: string) => call<string>("preview_audio", { id }),
+  /// A track, an album or an artist, as the search sheet shows it.
+  catalogPage: (kind: string, id: string) =>
+    call<CatalogPage>("catalog_page", { kind, id }),
   likes: () => call<SourceInfo>("load_likes"),
   start: (batches: Batch[]) => call<void>("start_download", { batches }),
   stop: () => call<boolean>("stop_download"),

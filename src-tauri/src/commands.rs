@@ -377,6 +377,220 @@ pub async fn search_music(
         .map_err(|error| format!("{error:#}"))
 }
 
+/// One catalogue page: a track, an album or an artist.
+///
+/// The search screen opens these as sheets instead of resolving a link, which
+/// is what the reference client does: a result is something to look at and play
+/// before it is something to download.
+#[tauri::command]
+pub async fn catalog_page(
+    state: State<'_, AppState>,
+    kind: String,
+    id: String,
+) -> Result<CatalogPage, String> {
+    // The id goes into a request path, so only digits get through.
+    let safe: String = id.chars().filter(|symbol| symbol.is_ascii_digit()).collect();
+    if safe.is_empty() {
+        return Err("неверный идентификатор".into());
+    }
+    let client = state.client().map_err(|error| format!("{error:#}"))?;
+    match kind.as_str() {
+        "album" => {
+            let album = client
+                .album(&safe)
+                .await
+                .map_err(|error| format!("{error:#}"))?;
+            let cover = match album.cover_uri.as_deref() {
+                Some(uri) => client
+                    .cover(uri, "400x400")
+                    .await
+                    .ok()
+                    .map(|bytes| crate::image::data_url(&bytes)),
+                None => None,
+            };
+            let title = album.title.clone();
+            let artist = api::artist_line(&album.artists);
+            let mut tracks = Vec::new();
+            for volume in &album.volumes {
+                for track in volume {
+                    if let Some(row) = page_track(track, cover.clone(), &title) {
+                        tracks.push(row);
+                    }
+                }
+            }
+            Ok(CatalogPage {
+                kind: "album".into(),
+                id: safe.clone(),
+                title,
+                subtitle: artist,
+                label: album
+                    .meta_type
+                    .clone()
+                    .filter(|kind| !kind.is_empty())
+                    .map(|kind| release_label(&kind))
+                    .unwrap_or_else(|| "Альбом".into()),
+                cover,
+                year: album.year,
+                tracks,
+                albums: Vec::new(),
+                link: format!("https://music.yandex.ru/album/{safe}"),
+            })
+        }
+        "artist" => {
+            let brief = client.artist_brief(&safe).await;
+            let name = brief
+                .as_ref()
+                .map(|artist| artist.name.clone())
+                .filter(|name| !name.is_empty())
+                .or(client.artist_name(&safe).await)
+                .unwrap_or_default();
+            let cover = match brief.as_ref().and_then(|artist| {
+                artist.cover_uri.clone().or_else(|| artist.op_image.clone())
+            }) {
+                Some(uri) => client
+                    .cover(&uri, "400x400")
+                    .await
+                    .ok()
+                    .map(|bytes| crate::image::data_url(&bytes)),
+                None => None,
+            };
+            // Ten popular tracks, which is what the reference client shows
+            // before "all tracks". Their own covers are the album covers, so
+            // each row carries a picture of the release it belongs to.
+            let mut tracks = Vec::new();
+            if let Ok(found) = client.artist_tracks(&safe, 10).await {
+                for track in &found {
+                    let uri = track
+                        .albums
+                        .first()
+                        .and_then(|album| album.cover_uri.clone())
+                        .or_else(|| track.cover_uri.clone());
+                    let own = match uri {
+                        Some(uri) if tracks.len() < 6 => client
+                            .cover(&uri, "200x200")
+                            .await
+                            .ok()
+                            .map(|bytes| crate::image::data_url(&bytes)),
+                        _ => cover.clone(),
+                    };
+                    if let Some(row) = page_track(track, own, "") {
+                        tracks.push(row);
+                    }
+                }
+            }
+            let mut albums = Vec::new();
+            if let Ok(found) = client.artist_albums(&safe, 0).await {
+                for album in found.albums.into_iter().take(12) {
+                    let Some(album_id) = api::value_to_id(&album.id) else {
+                        continue;
+                    };
+                    albums.push(SearchCard {
+                        title: album.title.clone(),
+                        subtitle: album
+                            .year
+                            .map(|year| year.to_string())
+                            .unwrap_or_default(),
+                        cover: None,
+                        link: format!("https://music.yandex.ru/album/{album_id}"),
+                        round: false,
+                    });
+                }
+            }
+            Ok(CatalogPage {
+                kind: "artist".into(),
+                id: safe.clone(),
+                title: name,
+                subtitle: String::new(),
+                label: "Исполнитель".into(),
+                cover,
+                year: None,
+                tracks,
+                albums,
+                link: format!("https://music.yandex.ru/artist/{safe}"),
+            })
+        }
+        _ => {
+            let found = client
+                .tracks(std::slice::from_ref(&safe))
+                .await
+                .map_err(|error| format!("{error:#}"))?;
+            let Some(track) = found.first() else {
+                return Err("трек не найден".into());
+            };
+            let album = track.albums.first();
+            let album_id = album
+                .and_then(|album| api::value_to_id(&album.id))
+                .unwrap_or_default();
+            let cover = match album
+                .and_then(|album| album.cover_uri.clone())
+                .or_else(|| track.cover_uri.clone())
+            {
+                Some(uri) => client
+                    .cover(&uri, "400x400")
+                    .await
+                    .ok()
+                    .map(|bytes| crate::image::data_url(&bytes)),
+                None => None,
+            };
+            let row = page_track(track, cover.clone(), "");
+            Ok(CatalogPage {
+                kind: "track".into(),
+                id: safe.clone(),
+                title: row.as_ref().map(|row| row.title.clone()).unwrap_or_default(),
+                subtitle: api::artist_line(&track.artists),
+                label: album
+                    .and_then(|album| album.meta_type.clone())
+                    .filter(|kind| !kind.is_empty())
+                    .map(|kind| release_label(&kind))
+                    .unwrap_or_else(|| "Трек".into()),
+                cover,
+                year: album.and_then(|album| album.year),
+                tracks: row.into_iter().collect(),
+                albums: Vec::new(),
+                link: format!("https://music.yandex.ru/album/{album_id}/track/{safe}"),
+            })
+        }
+    }
+}
+
+/// One track of a catalogue page, with the picture the row shows.
+fn page_track(track: &Track, cover: Option<String>, album: &str) -> Option<SearchTrack> {
+    let id = api::value_to_id(&track.id)?;
+    let album_title = if album.is_empty() {
+        track
+            .albums
+            .first()
+            .map(|album| album.title.clone())
+            .unwrap_or_default()
+    } else {
+        album.to_string()
+    };
+    let album_id = track
+        .albums
+        .first()
+        .and_then(|album| api::value_to_id(&album.id))
+        .unwrap_or_default();
+    Some(SearchTrack {
+        id: id.clone(),
+        title: api::full_title(&track.title, track.version.as_deref()),
+        artist: api::artist_line(&track.artists),
+        album: album_title,
+        duration_ms: track.duration_ms.unwrap_or(0),
+        cover,
+        link: format!("https://music.yandex.ru/album/{album_id}/track/{id}"),
+    })
+}
+
+/// What the catalogue calls a release, in the words the sheet shows.
+fn release_label(meta_type: &str) -> String {
+    match meta_type {
+        "single" => "Сингл".into(),
+        "compilation" => "Сборник".into(),
+        "ep" => "EP".into(),
+        "podcast" => "Подкаст".into(),
+        _ => "Альбом".into(),
+    }
+}
 /// The account without the lossless probe: what the app reads on every start.
 ///
 /// The probe asks for the likes list and for one file's info, and only the

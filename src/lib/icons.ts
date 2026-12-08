@@ -3,9 +3,11 @@
 export const ICON_FALLBACK = "help";
 export const ICON_NAMES: ReadonlySet<string> = new Set([
   "album",
+  "arrow_back",
   "arrow_downward",
   "arrow_forward",
   "arrow_upward",
+  "artist",
   "audio_file",
   "auto_fix_high",
   "block",
@@ -20,6 +22,7 @@ export const ICON_NAMES: ReadonlySet<string> = new Set([
   "deselect",
   "download",
   "downloading",
+  "drag_indicator",
   "edit",
   "error",
   "expand_content",
