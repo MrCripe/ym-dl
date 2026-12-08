@@ -109,6 +109,8 @@ pub struct ScanReport {
     pub added: usize,
     pub updated: usize,
     pub skipped: usize,
+    /// Files whose size and time matched the row: no tag read, no write.
+    pub unchanged: usize,
     /// Rows dropped because the file they pointed at is gone.
     pub removed: usize,
 }
@@ -252,6 +254,9 @@ const LATE_COLUMNS: &[(&str, &str)] = &[
     ("quality", "TEXT NOT NULL DEFAULT ''"),
     ("quality_size", "INTEGER NOT NULL DEFAULT 0"),
     ("quality_mtime", "INTEGER NOT NULL DEFAULT 0"),
+    // When the file itself last changed. The scan compares it with the size to
+    // skip a file whose tags are already indexed.
+    ("file_mtime", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 fn add_missing_columns(connection: &Connection) -> Result<()> {
@@ -319,20 +324,26 @@ fn to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
 
 /// Inserts a file, or refreshes the row that already points at the same path.
 pub fn record(entry: &LibraryTrack) -> Result<i64> {
-    record_in(&connect()?, entry)
+    record_stamped(&connect()?, entry, mtime_of(std::path::Path::new(&entry.path)))
 }
 
 /// The same insert on a connection the caller owns, so a scan writes many
-/// files on one connection instead of opening the database per file.
-pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
+/// files on one connection instead of opening the database per file. It also
+/// records when the file itself last changed.
+///
+/// A rescan compares that stamp with the one on the row: a file nobody touched
+/// does not need its tags read again, which is what makes a second scan of a
+/// large folder take a moment instead of a minute. Zero means "unknown" and
+/// leaves whatever the row already carries.
+pub fn record_stamped(connection: &Connection, entry: &LibraryTrack, file_mtime: i64) -> Result<i64> {
     let added = if entry.added_at > 0 { entry.added_at } else { now() };
     connection.execute(
         "INSERT INTO tracks (track_id, isrc, title, artist, album_artist, album, genre,
                              year, track_number, disc_number, duration_ms, codec, bitrate,
                              path, size_bytes, added_at, label, composer, comment, lyrics,
-                             explicit, from_mirror)
+                             explicit, from_mirror, file_mtime)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21, ?22)
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23)
          ON CONFLICT(path) DO UPDATE SET
              -- A scan reads the id out of the file's tags. A file the user linked
              -- by hand but could not be re-downloaded still carries no id in its
@@ -359,7 +370,8 @@ pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
              comment = excluded.comment,
              lyrics = excluded.lyrics,
              explicit = excluded.explicit,
-             from_mirror = excluded.from_mirror",
+             from_mirror = excluded.from_mirror,
+             file_mtime = CASE WHEN ?23 <> 0 THEN ?23 ELSE file_mtime END",
         params![
             entry.track_id,
             entry.isrc,
@@ -383,6 +395,7 @@ pub fn record_in(connection: &Connection, entry: &LibraryTrack) -> Result<i64> {
             entry.lyrics,
             entry.explicit.map(i64::from),
             entry.from_mirror,
+            file_mtime,
         ],
     )?;
     Ok(connection.query_row(
@@ -628,6 +641,19 @@ fn is_audio(path: &Path) -> bool {
 /// recording a track would hit as "database is locked".
 const SCAN_BATCH: usize = 200;
 
+/// Seconds since the epoch for a file's last change, or 0 when it cannot be read.
+///
+/// The scan stores this next to the size: the pair is what "nobody touched this
+/// file" means, and a match lets the next scan skip reading its tags.
+fn mtime_of(path: &Path) -> i64 {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// Rebuilds the index from the files themselves.
 ///
 /// This is both the first-run import of a folder filled before the library
@@ -642,7 +668,8 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
     // forever, and the user would have to delete each one by hand.
     report.removed = prune()?;
     let mut stack = vec![root.to_path_buf()];
-    let mut files: Vec<PathBuf> = Vec::new();
+    // Each entry carries what a rescan compares: the path, its size and its time.
+    let mut files: Vec<(PathBuf, u64, i64)> = Vec::new();
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -667,7 +694,7 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
                 continue;
             }
             if is_audio(&path) {
-                files.push(path);
+                files.push((path.clone(), meta.len(), mtime_of(&path)));
             }
         }
     }
@@ -679,10 +706,22 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
     // from a file: whether its audio came from the community mirror. Without
     // this the rewrite below would clear that flag on every start, and the
     // quality pass would hand a clean file back to the censored catalogue.
-    let known: std::collections::HashMap<String, bool> = {
-        let mut statement = connection.prepare("SELECT path, from_mirror FROM tracks")?;
+    //
+    // Each row also brings the size and the time the last scan saw: a file with
+    // the same pair has the same tags, and reading them again is the whole cost
+    // of a rescan.
+    let known: std::collections::HashMap<String, (bool, u64, i64)> = {
+        let mut statement =
+            connection.prepare("SELECT path, from_mirror, size_bytes, file_mtime FROM tracks")?;
         let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, i64>(2)?.max(0) as u64,
+                    row.get::<_, i64>(3)?,
+                ),
+            ))
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -690,9 +729,18 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
     let mut pending = 0usize;
     let mut failure = None;
 
-    for path in files {
+    for (path, size, mtime) in files {
         report.scanned += 1;
         let display = path.display().to_string();
+        let row = known.get(&display).copied();
+        // Same size and same modification time: nothing touched the file since
+        // it was indexed, so its tags are already in the database.
+        if let Some((_, seen_size, seen_mtime)) = row {
+            if seen_mtime != 0 && seen_size == size && seen_mtime == mtime {
+                report.unchanged += 1;
+                continue;
+            }
+        }
         let Ok(metadata) = crate::audio::read_file_metadata(&path) else {
             report.skipped += 1;
             continue;
@@ -716,14 +764,14 @@ pub fn scan(root: &Path) -> Result<ScanReport> {
             duration_ms: metadata.duration_ms,
             codec: metadata.codec,
             bitrate: metadata.bitrate,
-            size_bytes: std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
+            size_bytes: size,
             path: display.clone(),
             // Kept from the row: the tags say nothing about the origin.
-            from_mirror: known.get(&display).copied().unwrap_or(false),
+            from_mirror: row.map(|(mirror, _, _)| mirror).unwrap_or(false),
             ..Default::default()
         };
-        let existed = known.contains_key(&display);
-        if let Err(error) = record_in(&transaction, &entry) {
+        let existed = row.is_some();
+        if let Err(error) = record_stamped(&transaction, &entry, mtime) {
             failure = Some(error);
             break;
         }

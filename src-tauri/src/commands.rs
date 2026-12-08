@@ -1055,7 +1055,8 @@ pub async fn track_metadata_preview(
     // from it, so its title and artist are the ones the service gave: searching
     // there answers with the very values the file already carries, and the round
     // trip was half the wait. Free catalogues are the only source here.
-    let external = crate::metadata::suggest(state.external(), &entry.artist, &entry.title, &source)
+    let external =
+        crate::metadata::suggest(state.external(), &entry.artist, &entry.title, &source, false)
         .await;
     let mut proposal = crate::metadata::propose(&entry, &external);
     if proposal.diffs.is_empty() {

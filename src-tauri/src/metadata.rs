@@ -95,28 +95,44 @@ impl TagSuggestion {
     }
 }
 
-/// Waits for the MusicBrainz slot, then claims it.
-async fn musicbrainz_turn() {
-    let wait = {
-        let mut last = match MUSICBRAINZ_GATE.lock() {
-            Ok(last) => last,
-            // A poisoned gate must not stop the feature forever.
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let now = Instant::now();
-        // The slot is the later of "now" and the previous slot plus the gap.
-        // Subtracting from a slot already in the future returned zero, so three
-        // callers fired together and the server answered 503.
-        let slot = match *last {
-            Some(previous) => previous.max(now),
-            None => now,
-        };
-        *last = Some(slot + MUSICBRAINZ_INTERVAL);
-        slot.saturating_duration_since(now)
+/// Claims the next MusicBrainz slot, or refuses when it is too far away.
+///
+/// `limit` is how long the caller is willing to sit in the queue. One lookup
+/// waits for its turn; a bulk pass over forty tracks would spend a second per
+/// track on the gate alone and takes the other two catalogues instead, which
+/// answer immediately and carry most of the same fields.
+fn musicbrainz_slot(limit: Option<Duration>) -> Option<Duration> {
+    let mut last = match MUSICBRAINZ_GATE.lock() {
+        Ok(last) => last,
+        // A poisoned gate must not stop the feature forever.
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let now = Instant::now();
+    // The slot is the later of "now" and the previous slot plus the gap.
+    // Subtracting from a slot already in the future returned zero, so three
+    // callers fired together and the server answered 503.
+    let slot = match *last {
+        Some(previous) => previous.max(now),
+        None => now,
+    };
+    let wait = slot.saturating_duration_since(now);
+    if limit.is_some_and(|limit| wait > limit) {
+        return None;
+    }
+    *last = Some(slot + MUSICBRAINZ_INTERVAL);
+    Some(wait)
+}
+
+/// Waits for the claimed slot. False means "not now": the caller skips this
+/// catalogue rather than blocking on it.
+async fn musicbrainz_turn(limit: Option<Duration>) -> bool {
+    let Some(wait) = musicbrainz_slot(limit) else {
+        return false;
     };
     if !wait.is_zero() {
         tokio::time::sleep(wait).await;
     }
+    true
 }
 
 /// One identified GET. `Ok(None)` is "this catalogue has nothing", which is a
@@ -249,8 +265,13 @@ async fn musicbrainz(
     http: &reqwest::Client,
     artist: &str,
     title: &str,
+    limit: Option<Duration>,
 ) -> Result<(TagSuggestion, Option<String>)> {
-    musicbrainz_turn().await;
+    if !musicbrainz_turn(limit).await {
+        // The queue is longer than the caller is willing to wait: an empty
+        // answer, not an error. The other catalogues still fill what they can.
+        return Ok((TagSuggestion::default(), None));
+    }
     // The query language needs quotes escaped; a stray one would change the
     // meaning of the whole expression.
     let escape = |text: &str| text.replace('"', " ");
@@ -489,6 +510,9 @@ pub async fn suggest(
     // Which catalogue to ask: "" for all of them, otherwise one of the ids the
     // settings screen offers.
     only: &str,
+    // Set by a pass over many files: MusicBrainz is asked only when its slot is
+    // free at once, so forty tracks do not queue a second each on the gate.
+    quick: bool,
 ) -> TagSuggestion {
     if title.trim().is_empty() {
         return TagSuggestion::default();
@@ -508,7 +532,8 @@ pub async fn suggest(
     let (mb, dz, it) = tokio::join!(
         async {
             if ask_mb {
-                tokio::time::timeout(DEADLINE, musicbrainz(http, artist, title))
+                let limit = if quick { Some(Duration::ZERO) } else { None };
+                tokio::time::timeout(DEADLINE, musicbrainz(http, artist, title, limit))
                     .await
                     .ok()
                     .and_then(Result::ok)
