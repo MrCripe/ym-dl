@@ -437,12 +437,18 @@ pub async fn catalog_page(
             })
         }
         "artist" => {
-            let brief = client.artist_brief(&safe).await;
+            // The three requests go out together. One after another they cost
+            // three round trips for a single screen, and the page is opened by a
+            // click: that is the wait the user notices.
+            let (brief, found_tracks, found_albums) = tokio::join!(
+                client.artist_brief(&safe),
+                client.artist_tracks(&safe, 10),
+                client.artist_albums(&safe, 0),
+            );
             let name = brief
                 .as_ref()
                 .map(|artist| artist.name.clone())
                 .filter(|name| !name.is_empty())
-                .or(client.artist_name(&safe).await)
                 .unwrap_or_default();
             // The artist payload carries the picture in one of three fields,
             // and which one is filled depends on the artist: `coverUri` for
@@ -479,7 +485,7 @@ pub async fn catalog_page(
             // before "all tracks". Their own covers are the album covers, so
             // each row carries a picture of the release it belongs to.
             let mut tracks = Vec::new();
-            if let Ok(found) = client.artist_tracks(&safe, 10).await {
+            if let Ok(found) = found_tracks {
                 for track in &found {
                     let uri = track
                         .albums
@@ -504,7 +510,7 @@ pub async fn catalog_page(
             // and an empty circle reads as a broken image instead.
             let cover = cover.or_else(|| tracks.first().and_then(|row| row.cover.clone()));
             let mut albums = Vec::new();
-            if let Ok(found) = client.artist_albums(&safe, 0).await {
+            if let Ok(found) = found_albums {
                 for album in found.albums.into_iter().take(12) {
                     let Some(album_id) = api::value_to_id(&album.id) else {
                         continue;
