@@ -669,12 +669,17 @@ export default function Library() {
           >
             {allPicked ? t("home.selectNone") : t("home.selectAll")}
           </Button>
+          {/* These two stay live with an empty selection: a greyed row of the
+              only buttons that do something read as a broken screen. Pressing
+              one without a selection says what to do instead of doing nothing. */}
           <Button
             variant="tonal"
             size="compact"
             icon="auto_fix_high"
-            disabled={!picked.size || Boolean(bulk) || Boolean(upgradeJob?.running)}
-            onClick={() => void runBulk("meta")}
+            disabled={Boolean(bulk) || Boolean(upgradeJob?.running)}
+            onClick={() =>
+              picked.size ? void runBulk("meta") : toast(t("lib.pickFirst"), "info")
+            }
           >
             {t("lib.findMetaPicked")}
           </Button>
@@ -682,8 +687,10 @@ export default function Library() {
             variant="tonal"
             size="compact"
             icon="subtitles"
-            disabled={!picked.size || Boolean(bulk) || Boolean(upgradeJob?.running)}
-            onClick={() => void runBulk("lyrics")}
+            disabled={Boolean(bulk) || Boolean(upgradeJob?.running)}
+            onClick={() =>
+              picked.size ? void runBulk("lyrics") : toast(t("lib.pickFirst"), "info")
+            }
           >
             {t("lib.findLyricsPicked")}
           </Button>
@@ -699,52 +706,48 @@ export default function Library() {
           >
             {t("lib.upgradeAll")}
           </Button>
-          {/* What can be done with the selection, in the same row: a separate
-              bar that appeared only once something was ticked moved everything
-              under the cursor. The buttons stay, disabled, and the count sits at
-              the end where the row ends. */}
-          <Button
-            variant="tonal"
-            size="compact"
-            icon="play_arrow"
-            disabled={!picked.size}
-            onClick={() => {
-              const chosen = tracks.filter((track) => picked.has(track.id));
-              if (chosen.length) useApp.getState().setPlaying(chosen[0], chosen);
-              clearPicked();
-            }}
-          >
-            {t("lib.playPicked")}
-          </Button>
-          <Button
-            variant="tonal"
-            size="compact"
-            icon="queue_music"
-            disabled={!picked.size}
-            onClick={() => {
-              const queue = useApp.getState();
-              let added = 0;
-              for (const track of tracks.filter((entry) => picked.has(entry.id))) {
-                if (queue.addToQueue(track)) added += 1;
-              }
-              toast(
-                added ? t("lib.queued", { count: added }) : t("lib.alreadyQueuedAll"),
-                added ? "success" : "info",
-              );
-              clearPicked();
-            }}
-          >
-            {t("lib.addPickedToQueue")}
-          </Button>
-          <Button
-            variant="danger-tonal"
-            size="compact"
-            icon="delete"
-            disabled={!picked.size}
-            onClick={() => setDeletingMany(true)}
-          >
-            {t("lib.deletePicked")}
-          </Button>
+          {/* Play, queue and delete are icons: three labelled buttons next to the
+              four above pushed the row onto a second line. The label is the
+              tooltip, and the trash keeps the danger colour. */}
+          <span className="lib-bulk-actions">
+            <IconButton
+              icon="play_arrow"
+              label={t("lib.playPicked")}
+              variant="tonal"
+              disabled={!picked.size}
+              onClick={() => {
+                const chosen = tracks.filter((track) => picked.has(track.id));
+                if (chosen.length) useApp.getState().setPlaying(chosen[0], chosen);
+                clearPicked();
+              }}
+            />
+            <IconButton
+              icon="queue_music"
+              label={t("lib.addPickedToQueue")}
+              variant="tonal"
+              disabled={!picked.size}
+              onClick={() => {
+                const queue = useApp.getState();
+                let added = 0;
+                for (const track of tracks.filter((entry) => picked.has(entry.id))) {
+                  if (queue.addToQueue(track)) added += 1;
+                }
+                toast(
+                  added ? t("lib.queued", { count: added }) : t("lib.alreadyQueuedAll"),
+                  added ? "success" : "info",
+                );
+                clearPicked();
+              }}
+            />
+            <IconButton
+              icon="delete"
+              label={t("lib.deletePicked")}
+              variant="tonal"
+              className="danger"
+              disabled={!picked.size}
+              onClick={() => setDeletingMany(true)}
+            />
+          </span>
           <span className="lib-picked-count">
             {picked.size ? t("lib.picked", { count: picked.size }) : t("lib.pickedNone")}
           </span>

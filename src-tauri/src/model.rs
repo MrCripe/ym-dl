@@ -79,6 +79,11 @@ pub struct AlbumRef {
     pub release_date: Option<String>,
     #[serde(default)]
     pub cover_uri: Option<String>,
+    /// The same picture as an object. Which of the two an endpoint fills is
+    /// not consistent — `/artists/{id}/direct-albums` answers with this one,
+    /// which is why the release shelf used to have no pictures at all.
+    #[serde(default)]
+    pub cover: Option<SearchCover>,
     #[serde(default)]
     pub track_position: Option<TrackPosition>,
     #[serde(default)]

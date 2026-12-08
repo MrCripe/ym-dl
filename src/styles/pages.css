@@ -1140,6 +1140,25 @@
   margin-bottom: 12px;
 }
 
+/* The three selection actions sit together, apart from the library-wide ones,
+   so the eye reads two groups instead of seven buttons. */
+.lib-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+
+/* Delete keeps the danger colour while it is an icon: a trash in the same
+   tint as play reads as one more harmless action. */
+.icon-btn.danger {
+  color: var(--error);
+}
+
+.icon-btn.danger:disabled {
+  color: inherit;
+}
+
 /* The count closes the row: it answers "what does this button act on" at the
    end of the line, where the reading stops. */
 .lib-picked-count {

@@ -463,9 +463,16 @@ pub async fn catalog_page(
             }
             let mut cover = None;
             for uri in candidates {
-                if let Ok(bytes) = client.cover(&uri, "400x400").await {
-                    cover = Some(crate::image::data_url(&bytes));
-                    break;
+                match client.cover(&uri, "400x400").await {
+                    Ok(bytes) => {
+                        cover = Some(crate::image::data_url(&bytes));
+                        break;
+                    }
+                    // The address that failed is worth a line in the log: a
+                    // picture that never loads leaves no other trace.
+                    Err(error) => crate::startup_log::write(&format!(
+                        "обложка исполнителя {safe} не загрузилась с {uri}: {error:#}"
+                    )),
                 }
             }
             // Ten popular tracks, which is what the reference client shows
@@ -505,7 +512,12 @@ pub async fn catalog_page(
                     // The first six covers are fetched: a shelf of grey squares is
                     // what makes an artist page look unfinished, and the rest of
                     // the row is behind a scroll anyway.
-                    let cover = match album.cover_uri.as_deref() {
+                    let uri = album
+                        .cover
+                        .as_ref()
+                        .and_then(|cover| cover.uri.clone())
+                        .or_else(|| album.cover_uri.clone());
+                    let cover = match uri.as_deref() {
                         Some(uri) if albums.len() < 6 => client
                             .cover(uri, "200x200")
                             .await
@@ -513,6 +525,11 @@ pub async fn catalog_page(
                             .map(|bytes| crate::image::data_url(&bytes)),
                         _ => None,
                     };
+                    if cover.is_none() {
+                        crate::startup_log::write(&format!(
+                            "у релиза {album_id} нет обложки: ни cover, ни coverUri"
+                        ));
+                    }
                     albums.push(SearchCard {
                         title: album.title.clone(),
                         subtitle: album

@@ -477,8 +477,19 @@ impl Client {
         Ok(results)
     }
 
+    /// Fetches a picture by the address the catalogue gave.
+    ///
+    /// The catalogue sends the host-relative form (`avatars.yandex.net/...`),
+    /// but a couple of endpoints answer with a complete `https://` URL. Blindly
+    /// prefixing the scheme turned those into `https://https://...`, which is
+    /// why some pictures silently never loaded.
     pub async fn cover(&self, uri: &str, size: &str) -> Result<Vec<u8>> {
-        let url = format!("https://{}", uri.replace("%%", size));
+        let path = uri.replace("%%", size);
+        let url = if path.starts_with("http://") || path.starts_with("https://") {
+            path
+        } else {
+            format!("https://{path}")
+        };
         let response = self.http.get(url).send().await?;
         if !response.status().is_success() {
             bail!("обложка не загрузилась: HTTP {}", response.status().as_u16());
