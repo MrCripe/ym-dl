@@ -512,7 +512,8 @@ pub async fn candidates(
     // slowest of them by an order of magnitude — three to four seconds even when
     // it has the words, seven when it does not — and it was the reason the
     // picker sat for seconds on tracks lrclib had already answered.
-    let plain = if catalogue.is_none() && exact.is_none() && searched.is_none() {
+    let asked_ovh = catalogue.is_none() && exact.is_none() && searched.is_none();
+    let plain = if asked_ovh {
         tokio::time::timeout(DEADLINE, ovh(http, track))
             .await
             .ok()
@@ -545,7 +546,12 @@ pub async fn candidates(
         exact.and_then(|record| record.into_text(true)),
     );
     push("LRCLIB · поиск", searched);
-    push("lyrics.ovh", plain);
+    // A source that was never asked gets no row: "not found" next to it would
+    // be a lie about a request that did not happen, the same way it would be
+    // for the catalogue without a token.
+    if asked_ovh {
+        push("lyrics.ovh", plain);
+    }
     out
 }
 

@@ -163,7 +163,7 @@ type State = {
   enqueue: () => void;
   dequeue: (id: number) => void;
   clearQueue: () => void;
-  moveQueueItem: (id: number, delta: number) => void;
+
   /// Drops a row at a position, which is what dragging one does: a swap of
   /// neighbours cannot express "move this album above the fourth one".
   reorderQueue: (id: number, index: number) => void;
@@ -523,10 +523,14 @@ export const useApp = create<State>((set, get) => ({
 
   playCatalog: (rows, index) => {
     // A catalogue row becomes a player row: the same shape the library hands
-    // over, with an empty path. The bar fetches the audio when it starts, and
-    // the negative id keeps it out of the library, whose ids are positive.
+    // over, with an empty path. The bar fetches the audio when it starts.
+    //
+    // The id comes from the track, not from the row: the library uses positive
+    // ids, so a negated catalogue id cannot collide with a file — and being
+    // stable, "add to queue" still recognises the same track after the page
+    // was closed and another one opened.
     const list: LibraryTrack[] = rows.map((row, position) => ({
-      id: -(position + 1),
+      id: -Number(row.id) || -(position + 1),
       trackId: row.id,
       isrc: "",
       title: row.title,
@@ -772,16 +776,6 @@ export const useApp = create<State>((set, get) => ({
       return { queue };
     }),
 
-  moveQueueItem: (id, delta) =>
-    set((current) => {
-      const from = current.queue.findIndex((item) => item.id === id);
-      const to = from + delta;
-      // The ends are not errors: the arrow is simply already at the edge.
-      if (from < 0 || to < 0 || to >= current.queue.length) return {};
-      const queue = [...current.queue];
-      [queue[from], queue[to]] = [queue[to], queue[from]];
-      return { queue };
-    }),
 
   addLinks: async (text) => {
     const urls = linksIn(text);

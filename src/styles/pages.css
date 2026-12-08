@@ -1331,6 +1331,12 @@ body[data-sheet] .player-bar {
   z-index: 101;
 }
 
+/* The full-screen player is opened from that bar, so it has to clear the same
+   layer: its own 95 was above the bar and below the scrim. */
+body[data-sheet] .now-playing {
+  z-index: 102;
+}
+
 .player-bar {
   position: fixed;
   left: calc(var(--rail-width) + 24px);

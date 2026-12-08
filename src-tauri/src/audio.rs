@@ -737,6 +737,7 @@ mod tests {
                 year: Some(2003),
                 release_date: None,
                 cover_uri: None,
+                cover: None,
                 track_position: Some(TrackPosition { volume: Some(1), index: Some(1) }),
                 track_count: Some(14),
                 artists: vec![Artist {

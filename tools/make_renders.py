@@ -37,8 +37,10 @@ REDACTIONS = {
     # The account badge in the top-right corner of the home screen.
     "main.png": [(948, 100, 1170, 136)],
     "search.png": [(948, 100, 1170, 136)],
-    # The account login, under the account section of the settings.
-    "settings.png": [(408, 224, 505, 252)],
+    # The same badge stays visible behind the catalogue sheet.
+    "catalog.png": [(948, 100, 1170, 136)],
+    # The account login, on the row of the account section in the settings.
+    "settings.png": [(462, 222, 560, 252)],
 }
 
 TOP = (34, 40, 44)
