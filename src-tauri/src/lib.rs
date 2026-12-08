@@ -35,7 +35,9 @@ pub fn grant_audio_scope(app: &tauri::AppHandle) {
         let scope = app.asset_protocol_scope();
         // The preview player reads short copies of catalogue tracks from the
         // app's own folder, so that one is opened too — and only that one.
-        let _ = scope.allow_directory(&crate::config::config_dir().join("preview"), true);
+        let preview = crate::config::config_dir().join("preview");
+        let _ = std::fs::create_dir_all(&preview);
+        let _ = scope.allow_directory(&preview, true);
         if let Err(error) = scope.allow_directory(&dir, true) {
             startup_log::write(&format!(
                 "не удалось открыть доступ к {} для прослушивания: {error}",

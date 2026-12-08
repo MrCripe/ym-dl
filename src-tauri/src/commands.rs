@@ -404,13 +404,19 @@ pub async fn preview_audio(state: State<'_, AppState>, id: String) -> Result<Str
     }
     let dir = crate::config::config_dir().join("preview");
     std::fs::create_dir_all(&dir).map_err(|error| format!("не удалось создать {}: {error}", dir.display()))?;
-    let path = dir.join(format!("{safe}.mp3"));
-    if std::fs::metadata(&path).map(|meta| meta.len() > 0).unwrap_or(false) {
-        return Ok(path.display().to_string());
+    // Already fetched: a preview is played again far more often than it is
+    // fetched, and the second play must not cost a download.
+    for extension in ["mp3", "m4a"] {
+        let known = dir.join(format!("{safe}.{extension}"));
+        if std::fs::metadata(&known).map(|meta| meta.len() > 0).unwrap_or(false) {
+            return Ok(known.display().to_string());
+        }
     }
     let client = state.client().map_err(|error| format!("{error:#}"))?;
+    // `lq` is the small lossy stream: a preview is checked for "is this the
+    // right track", and the catalogue has no plain `mp3` quality to ask for.
     let info = client
-        .download_info(&safe, "mp3")
+        .download_info(&safe, "lq")
         .await
         .map_err(|error| format!("{error:#}"))?;
     let body = client
@@ -421,6 +427,10 @@ pub async fn preview_audio(state: State<'_, AppState>, id: String) -> Result<Str
         Some(key) => crate::audio::decrypt(body, key).map_err(|error| format!("{error:#}"))?,
         None => body,
     };
+    // The container decides the extension, and the webview decides what it can
+    // play by that extension: an MP4 stream saved as `.mp3` is silence.
+    let extension = if bytes.get(4..8) == Some(b"ftyp") { "m4a" } else { "mp3" };
+    let path = dir.join(format!("{safe}.{extension}"));
     let temp = path.with_extension("part");
     std::fs::write(&temp, &bytes).map_err(|error| format!("не удалось записать превью: {error}"))?;
     std::fs::rename(&temp, &path).map_err(|error| format!("не удалось переименовать превью: {error}"))?;
