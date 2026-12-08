@@ -377,13 +377,70 @@ pub async fn search_music(
         .map_err(|error| format!("{error:#}"))
 }
 
+/// The account without the lossless probe: what the app reads on every start.
+///
+/// The probe asks for the likes list and for one file's info, and only the
+/// settings screen shows its result — so it is a command of its own now.
+#[tauri::command]
+pub async fn account_info(state: State<'_, AppState>) -> Result<AccountInfo, String> {
+    let client = state.client().map_err(|error| format!("{error:#}"))?;
+    api::account_status(&client)
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// A local copy of one catalogue track, for the preview player.
+///
+/// Playback goes through the asset protocol, which streams local files only, and
+/// the catalogue hands out an encrypted stream besides: the file is fetched,
+/// decrypted once and reused for every later preview of the same track.
+#[tauri::command]
+pub async fn preview_audio(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    // The id becomes a file name, so only digits are allowed through: anything
+    // else could point the write at another folder.
+    let safe: String = id.chars().filter(|symbol| symbol.is_ascii_digit()).collect();
+    if safe.is_empty() {
+        return Err("неверный идентификатор трека".into());
+    }
+    let dir = crate::config::config_dir().join("preview");
+    std::fs::create_dir_all(&dir).map_err(|error| format!("не удалось создать {}: {error}", dir.display()))?;
+    let path = dir.join(format!("{safe}.mp3"));
+    if std::fs::metadata(&path).map(|meta| meta.len() > 0).unwrap_or(false) {
+        return Ok(path.display().to_string());
+    }
+    let client = state.client().map_err(|error| format!("{error:#}"))?;
+    let info = client
+        .download_info(&safe, "mp3")
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let body = client
+        .audio_stream(&info.urls, |_, _| true)
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let bytes = match info.key.as_deref().filter(|key| !key.is_empty()) {
+        Some(key) => crate::audio::decrypt(body, key).map_err(|error| format!("{error:#}"))?,
+        None => body,
+    };
+    let temp = path.with_extension("part");
+    std::fs::write(&temp, &bytes).map_err(|error| format!("не удалось записать превью: {error}"))?;
+    std::fs::rename(&temp, &path).map_err(|error| format!("не удалось переименовать превью: {error}"))?;
+    // ponytail: previews are kept until the folder grows; a size cap with an
+    // LRU sweep is the upgrade path if a long session ever fills the disk.
+    Ok(path.display().to_string())
+}
+
 /// Refreshes the list of censored and blocked tracks and returns its size.
 ///
 /// Called on every start: the list grows every few days, and a track censored
 /// since the last launch has to be covered without the user pressing anything.
 #[tauri::command]
-pub async fn censor_refresh(state: State<'_, AppState>) -> Result<usize, String> {
-    let catalog = crate::censor::load(state.external(), true)
+pub async fn censor_refresh(
+    state: State<'_, AppState>,
+    // Startup reads yesterday's list when it is still fresh; the settings button
+    // passes true and pays for a download.
+    force: bool,
+) -> Result<usize, String> {
+    let catalog = crate::censor::load(state.external(), force)
         .await
         .map_err(|error| format!("{error:#}"))?;
     let count = catalog.len();

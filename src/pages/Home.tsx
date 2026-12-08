@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
-import { api, type SearchResults } from "../lib/api";
+import { api, type SearchResults, type SearchTrack } from "../lib/api";
 import { linksIn, useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
 import { Badge, Button, Checkbox, Icon, IconButton, TextField } from "../components/ui";
 import DownloadQueue from "../components/DownloadQueue";
+import SearchSheet from "../components/SearchSheet";
 
 /**
  * Search results, laid out the way the reference client does it: the top tracks
@@ -16,9 +17,12 @@ import DownloadQueue from "../components/DownloadQueue";
 function SearchResultsPanel({
   results,
   onPick,
+  onOpen,
 }: {
   results: SearchResults;
   onPick: (link: string) => void;
+  /// A track opens its own sheet; a shelf card is a link and resolves.
+  onOpen: (track: SearchTrack) => void;
 }) {
   const t = useT();
   const empty =
@@ -49,7 +53,7 @@ function SearchResultsPanel({
                 key={track.id}
                 type="button"
                 className="search-track"
-                onClick={() => onPick(track.link)}
+                onClick={() => onOpen(track)}
               >
                 {track.cover ? (
                   <img className="search-cover" src={track.cover} alt="" />
@@ -147,6 +151,8 @@ export default function Home() {
   // searched. Two boxes made people guess which one takes what.
   const [url, setUrl] = useState(settings?.lastUrl ?? "");
   const [hits, setHits] = useState<SearchResults | null>(null);
+  /// The result whose sheet is open: credits, preview and the actions.
+  const [sheet, setSheet] = useState<SearchTrack | null>(null);
   const [searching, setSearching] = useState(false);
   // Narrows the list that was just resolved: a hundred-track playlist is
   // impossible to work with until a word filters it down.
@@ -344,6 +350,7 @@ export default function Home() {
                 setHits(null);
                 void resolve(link);
               }}
+              onOpen={setSheet}
             />
           ) : null}
 
@@ -532,6 +539,23 @@ export default function Home() {
           </div>
         )}
       </div>
+
+      {sheet ? (
+        <SearchSheet
+          track={sheet}
+          onClose={() => setSheet(null)}
+          onDownload={(track) => {
+            // Queued first, then started: the queue is the one place that knows
+            // how to turn a link into a job, and a second path would be a second
+            // set of rules for the same thing.
+            void (async () => {
+              await addLinks(track.link);
+              await useApp.getState().start();
+            })();
+          }}
+          onQueue={(track) => void addLinks(track.link)}
+        />
+      ) : null}
     </div>
   );
 }

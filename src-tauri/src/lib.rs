@@ -33,6 +33,9 @@ pub fn grant_audio_scope(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         let dir = state.settings().target_dir();
         let scope = app.asset_protocol_scope();
+        // The preview player reads short copies of catalogue tracks from the
+        // app's own folder, so that one is opened too — and only that one.
+        let _ = scope.allow_directory(&crate::config::config_dir().join("preview"), true);
         if let Err(error) = scope.allow_directory(&dir, true) {
             startup_log::write(&format!(
                 "не удалось открыть доступ к {} для прослушивания: {error}",
@@ -206,6 +209,8 @@ pub fn run() {
             commands::search_music,
             commands::load_likes,
             commands::censor_refresh,
+            commands::preview_audio,
+            commands::account_info,
             commands::start_download,
             commands::stop_download,            commands::pause_download,
             commands::history,

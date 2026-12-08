@@ -327,6 +327,9 @@ export const api = {
   loginYandex: () => call<AccountInfo>("login_yandex"),
   resolve: (url: string) => call<SourceInfo>("resolve_source", { url }),
   search: (text: string) => call<SearchResults>("search_music", { text }),
+  /// A local copy of one catalogue track, for the preview player in the search
+  /// sheet. Fetched once per track and reused afterwards.
+  previewAudio: (id: string) => call<string>("preview_audio", { id }),
   likes: () => call<SourceInfo>("load_likes"),
   start: (batches: Batch[]) => call<void>("start_download", { batches }),
   stop: () => call<boolean>("stop_download"),
@@ -337,9 +340,11 @@ export const api = {
   updates: () => call<UpdateEntry[]>("check_updates"),
   environment: () => call<EnvironmentInfo>("environment"),
   openDownloadDir: () => call<void>("open_download_dir"),
+  /// The account only: no lossless probe, so no extra round trips at startup.
+  accountInfo: () => call<AccountInfo>("account_info"),
   probeLossless: () => call<AccountInfo>("probe_lossless"),
   /// Rebuilds the list of censored and blocked tracks; returns how many it holds.
-  censorRefresh: () => call<number>("censor_refresh"),
+  censorRefresh: (force = false) => call<number>("censor_refresh", { force }),
   libraryList: (sort: LibrarySort, descending: boolean, filter: string) =>
     call<LibraryTrack[]>("library_list", { sort, descending, filter }),
   libraryUpdate: (id: number, patch: TagPatch) =>

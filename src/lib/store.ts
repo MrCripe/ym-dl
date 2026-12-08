@@ -405,8 +405,11 @@ export const useApp = create<State>((set, get) => ({
     set({ settings, settingsDraft: settings, needsToken: !hasToken, ready: true });
 
     if (hasToken) {
+      // account_info, not probeLossless: the probe asks for the whole likes list
+      // and for one file's info, and none of that is on screen before the
+      // settings page. It is a button there now.
       api
-        .probeLossless()
+        .accountInfo()
         .then(async (account) => {
           set({ account, needsToken: false });
           // The backend fills the likes username from the account, so pull the
@@ -448,16 +451,24 @@ export const useApp = create<State>((set, get) => ({
     // The list of censored and blocked tracks is rebuilt on every start: the
     // catalogue adds entries every few days, and a track censored since the last
     // launch has to be covered without the user pressing anything.
+    // Both passes are started a moment later, not now. They walk the music
+    // folder and the database, and starting them on the same tick as the first
+    // paint made the window feel stuck for the first second of every launch.
+    // The window is up by then, and the list fills in behind it.
     if (!scanStarted) {
       scanStarted = true;
-      api
-        .censorRefresh()
-        .then((count) => set({ censorCount: count }))
-        .catch(() => undefined);
-      api
-        .libraryScan()
-        .then(() => set((current) => ({ libraryRevision: current.libraryRevision + 1 })))
-        .catch(() => undefined);
+      window.setTimeout(() => {
+        api
+          // The cached list is reused when it is under a day old; a download on
+          // every start was a megabyte for nothing.
+          .censorRefresh()
+          .then((count) => set({ censorCount: count }))
+          .catch(() => undefined);
+        api
+          .libraryScan()
+          .then(() => set((current) => ({ libraryRevision: current.libraryRevision + 1 })))
+          .catch(() => undefined);
+      }, 900);
     }
 
     if (settings.checkUpdates) {

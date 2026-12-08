@@ -609,7 +609,10 @@ enum CoverTarget {
     Playlist(usize),
 }
 
-pub async fn check_token(client: &Client) -> Result<AccountInfo> {
+/// The account as `/account/status` describes it: the name, the Plus badge and
+/// the ad note. No extra request — this is what the app needs on every start,
+/// and the probe below costs two round trips on top of it.
+pub async fn account_status(client: &Client) -> Result<AccountInfo> {
     let status = client.status().await?;
     let mut info = AccountInfo::default();
 
@@ -628,6 +631,16 @@ pub async fn check_token(client: &Client) -> Result<AccountInfo> {
     // that showed one was telling the user a date that kept moving.
     info.note = status.advertisement.unwrap_or_default();
 
+    Ok(info)
+}
+
+/// The same account plus a real lossless check.
+///
+/// Kept apart from `account_status`: the probe asks for the likes list and for
+/// one file's info, which is a second and a half of startup for a number only
+/// the settings screen shows. That screen asks for it when it is opened.
+pub async fn check_token(client: &Client) -> Result<AccountInfo> {
+    let mut info = account_status(client).await?;
     // A real request is the only honest lossless check: `hasPlus` alone does not
     // prove the music service applies the subscription.
     let probe_id = probe_track_id(client).await;

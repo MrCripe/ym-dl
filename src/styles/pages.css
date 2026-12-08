@@ -3165,6 +3165,77 @@
   background: color-mix(in srgb, var(--on-surface) 7%, transparent);
 }
 
+/* The sheet a search result opens: cover and credits on the left of the
+   eye, the preview under them, the actions last. */
+.sheet-track {
+  display: flex;
+  gap: 16px;
+  align-items: flex-end;
+  margin-bottom: 16px;
+}
+
+.sheet-cover {
+  width: 132px;
+  height: 132px;
+  flex: 0 0 132px;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+  background: var(--surface-high);
+}
+
+.sheet-cover.placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--on-surface-variant);
+}
+
+.sheet-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sheet-title {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+.sheet-artist {
+  font-size: 15px;
+  color: var(--on-surface-variant);
+}
+
+.sheet-player {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-container);
+}
+
+.sheet-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sheet-progress .slider {
+  flex: 1 1 auto;
+}
+
+.sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
 .search-shelf {
   display: grid;
   grid-auto-flow: column;
