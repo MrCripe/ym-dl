@@ -1327,8 +1327,7 @@
    paused. The full-screen pages (track page 90, now playing 95) stay above
    both, so this only lifts the bar past the modal layer.
    The scrim already reserves room at the bottom for it. */
-body[data-sheet] .player-bar,
-body[data-sheet] .player-panels {
+body[data-sheet] .player-bar {
   z-index: 101;
 }
 

@@ -52,6 +52,20 @@ export default function CatalogSheet({
   const toast = useApp((state) => state.toast);
   const playCatalog = useApp((state) => state.playCatalog);
   const playingId = useApp((state) => state.playing?.trackId ?? "");
+  const paused = useApp((state) => state.paused);
+  const setPaused = useApp((state) => state.setPaused);
+
+  /// One row's button: a new track starts, the track already playing pauses
+  /// and resumes. Without the second half the only way to stop a preview was
+  /// the bar at the bottom of the window.
+  const press = (index: number) => {
+    const row = rows[index];
+    if (row && row.id === playingId) {
+      setPaused(!paused);
+      return;
+    }
+    playCatalog(rows, index);
+  };
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [failed, setFailed] = useState("");
   // Pages open on top of each other: an artist leads to an album, and closing
@@ -130,7 +144,7 @@ export default function CatalogSheet({
                   <Button
                     icon="play_arrow"
                     disabled={!rows.length}
-                    onClick={() => playCatalog(rows, 0)}
+                    onClick={() => press(0)}
                   >
                     {t("sheet.listen")}
                   </Button>
@@ -176,17 +190,23 @@ export default function CatalogSheet({
                   <div
                     className={`page-track${playingId === track.id ? " active" : ""}`}
                     key={`${track.id}-${index}`}
-                    onDoubleClick={() => playCatalog(rows, index)}
+                    onDoubleClick={() => press(index)}
                   >
                     <button
                       type="button"
                       className="page-track-play"
                       aria-label={t("sheet.preview")}
-                      onClick={() => playCatalog(rows, index)}
+                      onClick={() => press(index)}
                     >
                       <Icon
-                        name={playingId === track.id ? "graphic_eq" : "play_arrow"}
-                        filled={playingId === track.id}
+                        name={
+                          playingId === track.id
+                            ? paused
+                              ? "play_arrow"
+                              : "pause"
+                            : "play_arrow"
+                        }
+                        filled={playingId === track.id && !paused}
                       />
                     </button>
                     <span className="page-track-index">{index + 1}</span>

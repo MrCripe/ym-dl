@@ -208,7 +208,10 @@ export default function App() {
         document.body,
       )}
 
-      <PlayerBar />
+      {/* body, not .app-shell: the shell isolates its stacking context, so a bar
+          inside it stays under the dialog scrim no matter its z-index. The sheet
+          that starts playback is exactly where the bar has to stay reachable. */}
+      {createPortal(<PlayerBar />, document.body)}
       <NowPlaying />
       <UpdateBanner />
     </div>
