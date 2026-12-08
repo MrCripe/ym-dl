@@ -52,7 +52,6 @@ export type AccountInfo = {
   login: string;
   name: string;
   hasPlus: boolean;
-  expires: string;
   losslessOk: boolean | null;
   probeCodec: string;
   probeBitrate: number;

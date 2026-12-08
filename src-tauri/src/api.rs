@@ -622,25 +622,10 @@ pub async fn check_token(client: &Client) -> Result<AccountInfo> {
             .unwrap_or_default();
     }
     info.has_plus = status.plus.map(|plus| plus.has_plus).unwrap_or(false);
-    // The date the interface shows is the end of the subscription itself, and
-    // that is `subscription.autoRenewable[].expires` — not `permissions.until`,
-    // which is when the high-quality permission lapses. The two are different
-    // dates, and the permission one was shown under "подписка действует до".
-    //
-    // A finished product is history, not a subscription; several live ones
-    // (Plus plus a family plan) end at different times, and the latest is the
-    // answer. The values are ISO-8601, so comparing them as text compares them
-    // as dates.
-    if let Some(subscription) = status.subscription {
-        info.expires = subscription
-            .auto_renewable
-            .into_iter()
-            .filter(|item| !item.finished)
-            .filter_map(|item| item.expires)
-            .filter(|value| !value.is_empty())
-            .max()
-            .unwrap_or_default();
-    }
+    // No end date is reported. `subscription.autoRenewable[].expires` is the end
+    // of the current billing period, and an auto-renewing plan pushes it
+    // forward on every renewal: there is no final date to show, and the row
+    // that showed one was telling the user a date that kept moving.
     info.note = status.advertisement.unwrap_or_default();
 
     // A real request is the only honest lossless check: `hasPlus` alone does not
@@ -1090,36 +1075,6 @@ mod tests {
         assert!(response.library.tracks.is_empty());
     }
 
-    #[test]
-    fn the_shown_date_is_the_end_of_the_subscription() {
-        // `permissions.until` is when the high-quality permission lapses, which
-        // is a different date from the subscription. Showing it under "подписка
-        // действует до" told the user their Plus ended on a day it did not.
-        let json = serde_json::json!({
-            "account": { "uid": 1, "login": "user" },
-            "plus": { "hasPlus": true },
-            "permissions": { "values": ["high-quality"], "until": "2026-12-11T18:55:36+00:00" },
-            "subscription": {
-                "autoRenewable": [
-                    { "product": { "productId": "plus" }, "expires": "2027-03-01T00:00:00+00:00", "finished": false },
-                    { "product": { "productId": "old" }, "expires": "2025-01-01T00:00:00+00:00", "finished": true }
-                ],
-                "canStartTrial": false,
-                "hadAnySubscription": true
-            }
-        });
-        let status: Status = serde_json::from_value(json).unwrap();
-        let expires = status
-            .subscription
-            .unwrap()
-            .auto_renewable
-            .into_iter()
-            .filter(|item| !item.finished)
-            .filter_map(|item| item.expires)
-            .max()
-            .unwrap_or_default();
-        assert_eq!(expires, "2027-03-01T00:00:00+00:00");
-    }
 
     #[test]
     fn permissions_values_is_a_list_of_strings() {

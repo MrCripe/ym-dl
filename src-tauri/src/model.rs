@@ -351,7 +351,6 @@ pub struct AccountInfo {
     pub login: String,
     pub name: String,
     pub has_plus: bool,
-    pub expires: String,
     pub lossless_ok: Option<bool>,
     pub probe_codec: String,
     pub probe_bitrate: u32,

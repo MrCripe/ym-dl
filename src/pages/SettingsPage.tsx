@@ -5,7 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type EnvironmentInfo, type UpdateEntry } from "../lib/api";
 import { findUpdate } from "../lib/update";
 import { useApp } from "../lib/store";
-import { useT, useLang } from "../lib/i18n";
+import { useT } from "../lib/i18n";
 import { Badge, Button, Icon, Segmented, Slider, Switch, TextField } from "../components/ui";
 
 /// The left navigation, in the order the feed presents the sections: the active
@@ -113,7 +113,6 @@ const SINGLE_LAYOUTS: LayoutPreset[] = [
 
 export default function SettingsPage() {
   const t = useT();
-  const lang = useLang();
   const draft = useApp((state) => state.settingsDraft);
   const patch = useApp((state) => state.patchSettings);
   const resetToken = useApp((state) => state.resetToken);
@@ -222,7 +221,7 @@ export default function SettingsPage() {
 
   if (!draft) return null;
 
-  const expiry = account?.expires ? formatExpiry(account.expires, lang) : "";
+
 
   return (
     <div className="page settings-page">
@@ -265,13 +264,7 @@ export default function SettingsPage() {
               )
             }
           />
-          <Row
-            name={t("set.subUntil")}
-            desc={t("set.subUntilDesc")}
-            control={
-              <Badge tone={expiry ? "primary" : "neutral"}>{expiry || t("set.subNoData")}</Badge>
-            }
-          />
+
           {/* Only shown when the fallback is actually in use: a password store that
               answered is the normal case and needs no comment. */}
           {env?.tokenFile ? (
@@ -892,24 +885,6 @@ export default function SettingsPage() {
   );
 }
 
-/**
- * Turns the API's `2026-12-11T18:55:36+00:00` into a date a person reads.
- *
- * Yandex reports the end of the subscription in UTC; the date is shown in Moscow
- * time, which is what the account page uses.
- */
-function formatExpiry(value: string, lang: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(lang === "en" ? "en-GB" : "ru-RU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Europe/Moscow",
-  }).format(date);
-}
 
 /** Sample values used to show what a template produces before it is used. */
 /**
