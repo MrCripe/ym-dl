@@ -2731,15 +2731,88 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px 2px 2px 10px;
+  padding: 6px 2px 6px 4px;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--on-surface) 4%, transparent);
   animation: fade-slide-in var(--dur-medium2) var(--ease-emphasized) both;
 }
 
-.queue-item > .material-symbols-rounded {
-  font-size: 18px;
+/* The grip is the whole drag affordance: a row that moves on a grab anywhere is a row that fights the scrollbar. */
+.queue-grip {
+  display: grid;
+  place-items: center;
   color: var(--on-surface-variant);
+  cursor: grab;
+  touch-action: none;
+}
+
+.queue-grip:active {
+  cursor: grabbing;
+}
+
+.queue-grip > .material-symbols-rounded {
+  font-size: 18px;
+}
+
+.queue-cover {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  background: var(--surface-high);
+}
+
+.queue-cover.placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--on-surface-variant);
+}
+
+.queue-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.queue-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The kind tells an album from a list of files at a glance; the count next to
+   it says how much of the queue that one row is. */
+.queue-kind {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.queue-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  max-height: 54px;
+  overflow: hidden;
+}
+
+.queue-name {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--on-surface-variant);
+  max-width: 100%;
+}
+
+.queue-name-artist {
+  opacity: 0.75;
 }
 
 .queue-item-title {

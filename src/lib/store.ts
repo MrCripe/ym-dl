@@ -7,7 +7,22 @@ import { resolveLang, translate } from "./i18n";
 export type Page = "home" | "library" | "downloads" | "settings";
 
 /// One selection waiting in the download queue, with the label it shows.
-export type QueuedBatch = { id: number; title: string; count: number; batch: Batch };
+///
+/// The row describes itself: a whole album is an album, a whole artist page is
+/// a discography, and anything else is the list of names it actually holds.
+/// Without them a queue of five tracks and a queue of one album read the same.
+export type QueuedBatch = {
+  id: number;
+  title: string;
+  count: number;
+  batch: Batch;
+  /// What the selection came from: album, artist, playlist, likes or a track.
+  kind: SourceInfo["kind"];
+  subtitle: string;
+  cover: string | null;
+  /// The tracks themselves, for a selection that is not a whole release.
+  names: { title: string; artist: string }[];
+};
 export type Toast = { id: number; text: string; tone: "info" | "error" | "success"; action?: string; page?: Page };
 
 type LogLine = { level: string; message: string; time: number };
@@ -142,6 +157,9 @@ type State = {
   dequeue: (id: number) => void;
   clearQueue: () => void;
   moveQueueItem: (id: number, delta: number) => void;
+  /// Drops a row at a position, which is what dragging one does: a swap of
+  /// neighbours cannot express "move this album above the fourth one".
+  reorderQueue: (id: number, index: number) => void;
   /// Resolves every link found in the pasted text and queues each one.
   addLinks: (text: string) => Promise<void>;
   loadHistory: () => Promise<void>;
@@ -661,9 +679,8 @@ export const useApp = create<State>((set, get) => ({
       get().toast(tr(get().settings?.language, "home.enqueueEmpty"), "info");
       return;
     }
-    const trackIds = source.tracks
-      .filter((track) => selected.has(track.id))
-      .map((track) => track.id);
+    const chosen = source.tracks.filter((track) => selected.has(track.id));
+    const trackIds = chosen.map((track) => track.id);
     const title = source.kind === "likes" ? tr(get().settings?.language, "home.likesOwn") : source.title;
     set((current) => ({
       queue: [
@@ -672,6 +689,10 @@ export const useApp = create<State>((set, get) => ({
           id: Date.now() + current.queue.length,
           title,
           count: trackIds.length,
+          kind: source.kind,
+          subtitle: source.subtitle,
+          cover: source.cover,
+          names: chosen.map((track) => ({ title: track.title, artist: track.artist })),
           batch: {
             trackIds,
             sourceKind: source.kind,
@@ -687,6 +708,18 @@ export const useApp = create<State>((set, get) => ({
   dequeue: (id) => set((current) => ({ queue: current.queue.filter((item) => item.id !== id) })),
 
   clearQueue: () => set({ queue: [] }),
+
+  reorderQueue: (id, index) =>
+    set((current) => {
+      const from = current.queue.findIndex((item) => item.id === id);
+      if (from < 0) return {};
+      const to = Math.min(Math.max(index, 0), current.queue.length - 1);
+      if (to === from) return {};
+      const queue = [...current.queue];
+      const [moved] = queue.splice(from, 1);
+      queue.splice(to, 0, moved);
+      return { queue };
+    }),
 
   moveQueueItem: (id, delta) =>
     set((current) => {
@@ -712,7 +745,8 @@ export const useApp = create<State>((set, get) => ({
     for (const [index, url] of urls.entries()) {
       try {
         const source = await api.resolve(url);
-        const trackIds = source.tracks.filter((track) => track.available).map((track) => track.id);
+        const chosen = source.tracks.filter((track) => track.available);
+        const trackIds = chosen.map((track) => track.id);
         if (trackIds.length === 0) {
           failed.push(source.title || url);
         } else {
@@ -721,6 +755,10 @@ export const useApp = create<State>((set, get) => ({
             id: Date.now() + index,
             title,
             count: trackIds.length,
+            kind: source.kind,
+            subtitle: source.subtitle,
+            cover: source.cover,
+            names: chosen.map((track) => ({ title: track.title, artist: track.artist })),
             batch: {
               trackIds,
               sourceKind: source.kind,

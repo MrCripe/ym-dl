@@ -4,6 +4,7 @@ import { api, type SearchResults } from "../lib/api";
 import { linksIn, useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
 import { Badge, Button, Checkbox, Icon, IconButton, TextField } from "../components/ui";
+import DownloadQueue from "../components/DownloadQueue";
 
 /**
  * Search results, laid out the way the reference client does it: the top tracks
@@ -139,9 +140,6 @@ export default function Home() {
   const stop = useApp((state) => state.stop);
   const queue = useApp((state) => state.queue);
   const enqueue = useApp((state) => state.enqueue);
-  const dequeue = useApp((state) => state.dequeue);
-  const clearQueue = useApp((state) => state.clearQueue);
-  const moveQueueItem = useApp((state) => state.moveQueueItem);
   const addLinks = useApp((state) => state.addLinks);
   const toast = useApp((state) => state.toast);
 
@@ -252,11 +250,6 @@ export default function Home() {
     [source, pickable],
   );
 
-  const queueTotal = useMemo(
-    () => queue.reduce((sum, item) => sum + item.count, 0),
-    [queue],
-  );
-
   const targetPath = settings?.downloadDir?.trim() ? settings.downloadDir : "~/Music";
 
   return (
@@ -275,63 +268,7 @@ export default function Home() {
         </div>
 
         {/* What waits for "Начать": added but not downloading yet. */}
-        {queue.length ? (
-          <div className="queue-card animate-in">
-            <div className="queue-head">
-              <Icon name="queue_music" />
-              <span className="md-title">{t("home.queue")}</span>
-              <span className="queue-count">{queueTotal}</span>
-              <span className="grow" />
-              <Button variant="text" size="compact" icon="delete" onClick={clearQueue}>
-                {t("home.queueClear")}
-              </Button>
-              {/* Without this the queue could only be started from a resolved
-                  selection, which is not what "add first, start later" means. */}
-              {downloading ? null : (
-                <Button
-                  variant="filled"
-                  size="compact"
-                  icon="play_arrow"
-                  onClick={() => void start()}
-                >
-                  {t("home.start")}
-                </Button>
-              )}
-            </div>
-            <div className="queue-list">
-              {queue.map((item, index) => (
-                <div className="queue-item" key={item.id}>
-                  <Icon name="music_note" />
-                  <span className="queue-item-title truncate">{item.title}</span>
-                  <span className="queue-item-count">
-                    {t("home.trackCount", { count: item.count })}
-                  </span>
-                  <IconButton
-                    icon="arrow_upward"
-                    size="small"
-                    label={t("home.queueUp")}
-                    disabled={index === 0}
-                    onClick={() => moveQueueItem(item.id, -1)}
-                  />
-                  <IconButton
-                    icon="arrow_downward"
-                    size="small"
-                    label={t("home.queueDown")}
-                    disabled={index === queue.length - 1}
-                    onClick={() => moveQueueItem(item.id, 1)}
-                  />
-                  <IconButton
-                    icon="close"
-                    size="small"
-                    label={t("home.queueRemove")}
-                    onClick={() => dequeue(item.id)}
-                  />
-                </div>
-              ))}
-            </div>
-            <p className="queue-hint">{t("home.queueHint")}</p>
-          </div>
-        ) : null}
+        <DownloadQueue />
 
         <div className="source-card animate-in">
           <div className="source-input">
