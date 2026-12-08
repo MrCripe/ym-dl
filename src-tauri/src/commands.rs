@@ -484,13 +484,24 @@ pub async fn catalog_page(
                     let Some(album_id) = api::value_to_id(&album.id) else {
                         continue;
                     };
+                    // The first six covers are fetched: a shelf of grey squares is
+                    // what makes an artist page look unfinished, and the rest of
+                    // the row is behind a scroll anyway.
+                    let cover = match album.cover_uri.as_deref() {
+                        Some(uri) if albums.len() < 6 => client
+                            .cover(uri, "200x200")
+                            .await
+                            .ok()
+                            .map(|bytes| crate::image::data_url(&bytes)),
+                        _ => None,
+                    };
                     albums.push(SearchCard {
                         title: album.title.clone(),
                         subtitle: album
                             .year
                             .map(|year| year.to_string())
                             .unwrap_or_default(),
-                        cover: None,
+                        cover,
                         link: format!("https://music.yandex.ru/album/{album_id}"),
                         round: false,
                     });

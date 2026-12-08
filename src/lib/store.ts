@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, subscribe, type AccountInfo, type Batch, type HistoryEntry, type HistorySummary, type JobProgress, type LibraryTrack, type LibrarySort, type Settings, type SourceInfo, type TrackState, type UpgradeProgress } from "./api";
+import { api, subscribe, type AccountInfo, type Batch, type HistoryEntry, type HistorySummary, type JobProgress, type LibraryTrack, type LibrarySort, type SearchTrack, type Settings, type SourceInfo, type TrackState, type UpgradeProgress } from "./api";
+
+/// What a catalogue page holds: a track found by search, not a file on disk.
+type CatalogRow = SearchTrack;
 import { findUpdate, installUpdate, type AvailableUpdate } from "./update";
 import { resolveLang, translate } from "./i18n";
 
@@ -67,6 +70,10 @@ type State = {
   playIndex: number;
   playNext: () => void;
   playPrev: () => void;
+  /// Plays catalogue rows — a search result, an album, an artist's tracks — in
+  /// the same bar the library uses. The file is fetched on demand, so a page of
+  /// fifty tracks costs one download, not fifty.
+  playCatalog: (rows: CatalogRow[], index: number) => void;
   /// Whether a previous and a next track exist. One definition, so the bar and
   /// the full-screen player never disagree about what the arrows can do.
   canPrev: () => boolean;
@@ -514,8 +521,41 @@ export const useApp = create<State>((set, get) => ({
     });
   },
 
-  playNext: () => {
-    const { playlist, playIndex, playQueue, playing, shuffle, shuffleOrder, shuffleHistory } = get();
+  playCatalog: (rows, index) => {
+    // A catalogue row becomes a player row: the same shape the library hands
+    // over, with an empty path. The bar fetches the audio when it starts, and
+    // the negative id keeps it out of the library, whose ids are positive.
+    const list: LibraryTrack[] = rows.map((row, position) => ({
+      id: -(position + 1),
+      trackId: row.id,
+      isrc: "",
+      title: row.title,
+      artist: row.artist,
+      albumArtist: row.artist,
+      album: row.album,
+      genre: "",
+      year: null,
+      trackNumber: null,
+      discNumber: null,
+      label: "",
+      composer: "",
+      comment: "",
+      lyrics: "",
+      explicit: null,
+      yandexMissing: false,
+      durationMs: row.durationMs,
+      codec: "",
+      bitrate: 0,
+      path: "",
+      sizeBytes: 0,
+      addedAt: 0,
+      cover: row.cover,
+    }));
+    const track = list[Math.min(Math.max(index, 0), list.length - 1)];
+    if (track) get().setPlaying(track, list);
+  },
+
+  playNext: () => {    const { playlist, playIndex, playQueue, playing, shuffle, shuffleOrder, shuffleHistory } = get();
     // A queued track comes before the rest of the list: that is what "add to
     // queue" promised the user.
     if (playQueue.length) {

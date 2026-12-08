@@ -2868,16 +2868,10 @@
 
 /* A sheet that holds a list or a template needs more room than a form: the
    preset grid and the tag chips were being squeezed into a column meant for two
-   buttons. */
+   buttons. The cap is measured from the viewport, not from the scrim's padding:
+   a fixed 760px ran off the right edge of a narrow window. */
 .modal-card.wide {
-  width: min(760px, 100%);
-}
-
-/* A sheet that holds a list or a template needs more room than a form: the
-   preset grid and the tag chips were being squeezed into a column meant for two
-   buttons. */
-.modal-card.wide {
-  width: min(760px, 100%);
+  width: min(760px, calc(100vw - 40px));
 }
 
 .modal-head {
@@ -3173,6 +3167,9 @@
   gap: 20px;
   align-items: flex-end;
   margin-bottom: 20px;
+  /* A narrow window stacks the picture over the text instead of squeezing the
+     title into a two-word column. */
+  flex-wrap: wrap;
 }
 
 .page-cover {

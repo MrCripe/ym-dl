@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type CatalogPage, type SearchTrack } from "../lib/api";
+import { api, type CatalogPage } from "../lib/api";
 import { useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
 import { Badge, Button, Icon, IconButton, Modal, Progress } from "./ui";
@@ -29,8 +28,11 @@ export function pageOf(link: string): { kind: string; id: string } | null {
  *
  * The reference client answers a click on a track, an album or an artist with
  * the same kind of page: the picture, what it is, the actions, and the tracks
- * underneath. One component for all three keeps that shape consistent, and the
- * row list is the same list a download starts from.
+ * underneath. One component for all three keeps that shape consistent.
+ *
+ * Playing here is not a private player: it hands the page to the bar at the
+ * bottom of the window, the same one the library uses, so the queue, the next
+ * button and the full-screen view all work on what was just found.
  */
 export default function CatalogSheet({
   kind,
@@ -48,15 +50,10 @@ export default function CatalogSheet({
 }) {
   const t = useT();
   const toast = useApp((state) => state.toast);
-  const audio = useRef<HTMLAudioElement | null>(null);
+  const playCatalog = useApp((state) => state.playCatalog);
+  const playingId = useApp((state) => state.playing?.trackId ?? "");
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [failed, setFailed] = useState("");
-  // The track being previewed, and its playback state.
-  const [preview, setPreview] = useState<string | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [preparing, setPreparing] = useState<string | null>(null);
-  const [time, setTime] = useState(0);
-  const [length, setLength] = useState(0);
   // Pages open on top of each other: an artist leads to an album, and closing
   // that one has to come back to the artist, not to the search results.
   const [stack, setStack] = useState<{ kind: string; id: string }[]>([]);
@@ -78,50 +75,6 @@ export default function CatalogSheet({
       alive = false;
     };
   }, [current.kind, current.id]);
-
-  // A preview belongs to the page it was started from.
-  useEffect(() => {
-    audio.current?.pause();
-    setPlaying(false);
-    setPreview(null);
-    setTime(0);
-    setLength(0);
-  }, [current.kind, current.id]);
-
-  const stop = useCallback(() => {
-    audio.current?.pause();
-    setPlaying(false);
-  }, []);
-
-  /// Plays one row: the first press fetches the file, later presses reuse it.
-  const play = async (track: SearchTrack) => {
-    const element = audio.current;
-    if (!element) return;
-    if (preview === track.id && playing) {
-      element.pause();
-      setPlaying(false);
-      return;
-    }
-    if (preview === track.id && element.src) {
-      await element.play().catch(() => setPlaying(false));
-      setPlaying(true);
-      return;
-    }
-    setPreparing(track.id);
-    try {
-      const file = await api.previewAudio(track.id);
-      element.src = convertFileSrc(file);
-      element.currentTime = 0;
-      setPreview(track.id);
-      await element.play();
-      setPlaying(true);
-    } catch (error) {
-      toast(String((error as Error).message), "error");
-      setPlaying(false);
-    } finally {
-      setPreparing(null);
-    }
-  };
 
   const rows = page?.tracks ?? [];
   const link = useMemo(() => page?.link ?? "", [page]);
@@ -177,9 +130,9 @@ export default function CatalogSheet({
                   <Button
                     icon="play_arrow"
                     disabled={!rows.length}
-                    onClick={() => rows.length && void play(rows[0])}
+                    onClick={() => playCatalog(rows, 0)}
                   >
-                    {playing ? t("lib.pause") : t("sheet.listen")}
+                    {t("sheet.listen")}
                   </Button>
                   <Button
                     variant="tonal"
@@ -221,24 +174,20 @@ export default function CatalogSheet({
                 </div>
                 {rows.map((track, index) => (
                   <div
-                    className={`page-track${preview === track.id ? " active" : ""}`}
+                    className={`page-track${playingId === track.id ? " active" : ""}`}
                     key={`${track.id}-${index}`}
-                    onDoubleClick={() => void play(track)}
+                    onDoubleClick={() => playCatalog(rows, index)}
                   >
                     <button
                       type="button"
                       className="page-track-play"
                       aria-label={t("sheet.preview")}
-                      onClick={() => void play(track)}
+                      onClick={() => playCatalog(rows, index)}
                     >
-                      {preparing === track.id ? (
-                        <Icon name="downloading" className="spin" />
-                      ) : (
-                        <Icon
-                          name={preview === track.id && playing ? "pause" : "play_arrow"}
-                          filled={preview === track.id}
-                        />
-                      )}
+                      <Icon
+                        name={playingId === track.id ? "graphic_eq" : "play_arrow"}
+                        filled={playingId === track.id}
+                      />
                     </button>
                     <span className="page-track-index">{index + 1}</span>
                     {track.cover ? (
@@ -280,9 +229,13 @@ export default function CatalogSheet({
                         if (next) setStack((rest) => [...rest, next]);
                       }}
                     >
-                      <span className="shelf-cover placeholder">
-                        <Icon name="album" size={26} />
-                      </span>
+                      {album.cover ? (
+                        <img className="shelf-cover" src={album.cover} alt="" />
+                      ) : (
+                        <span className="shelf-cover placeholder">
+                          <Icon name="album" size={26} />
+                        </span>
+                      )}
                       <span className="lib-title">{album.title}</span>
                       <span className="lib-meta">{album.subtitle}</span>
                     </button>
@@ -293,28 +246,6 @@ export default function CatalogSheet({
           </>
         ) : null}
       </div>
-
-      <audio
-        ref={audio}
-        onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
-        onLoadedMetadata={(event) => setLength(event.currentTarget.duration || 0)}
-        onEnded={() => setPlaying(false)}
-        onError={() => {
-          setPlaying(false);
-          toast(t("sheet.previewFailed"), "error");
-        }}
-      />
-      {preview ? (
-        <div className="sheet-now">
-          <span className="md-body-sm muted">
-            {clock(time * 1000)} / {clock(length * 1000)}
-          </span>
-          <span className="grow" />
-          <Button variant="text" size="compact" icon="stop_circle" onClick={stop}>
-            {t("lib.pause")}
-          </Button>
-        </div>
-      ) : null}
     </Modal>
   );
 }

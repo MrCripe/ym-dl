@@ -67,14 +67,19 @@ export default function NowPlaying() {
     setCover(null);
     setLyrics("");
     setShift(0);
-    api
-      .libraryCover(playing.id)
-      .then((value) => alive && setCover(value))
-      .catch(() => undefined);
-    api
-      .libraryLyrics(playing.id)
-      .then((text) => alive && setLyrics(text))
-      .catch(() => undefined);
+    // A catalogue row has no file: its picture came with the search response,
+    // and there are no words on disk to read.
+    if (playing.cover) setCover(playing.cover);
+    if (playing.id > 0) {
+      api
+        .libraryCover(playing.id)
+        .then((value) => alive && setCover(value))
+        .catch(() => undefined);
+      api
+        .libraryLyrics(playing.id)
+        .then((text) => alive && setLyrics(text))
+        .catch(() => undefined);
+    }
     return () => {
       alive = false;
     };

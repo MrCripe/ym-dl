@@ -188,6 +188,9 @@ export type LibraryTrack = {
   /// The quality pass could not find this file in the catalogue and the user
   /// said so: it is skipped instead of being asked about on every run.
   yandexMissing: boolean;
+  /// Only a catalogue row carries one: a track found by search has no file yet,
+  /// and its picture comes from the search response instead of a tag block.
+  cover?: string | null;
   durationMs: number;
   codec: string;
   bitrate: number;

@@ -78,25 +78,48 @@ export default function PlayerBar() {
   useEffect(() => {
     const element = audio.current;
     if (!element || !playing) return;
+    let alive = true;
     setError(false);
     setProgress(0);
     // The duration belongs to the previous track until the new one loads.
     setDuration(0);
-    element.src = convertFileSrc(playing.path);
-    // Starting a track is an explicit click on its row, so it plays; a pause the
-    // user asked for is kept.
-    if (!paused) {
+    const start = async () => {
+      // A library row carries its file; a catalogue row (a search result, an
+      // album, an artist page) has no file yet, and the preview copy is fetched
+      // on the first play. Same bar either way, which is the point.
+      let file = playing.path;
+      if (!file) {
+        try {
+          file = await api.previewAudio(playing.trackId);
+        } catch (error) {
+          if (alive) {
+            setError(true);
+            setPaused(true);
+          }
+          return;
+        }
+      }
+      if (!alive) return;
+      element.src = convertFileSrc(file);
+      // Starting a track is an explicit click on its row, so it plays; a pause
+      // the user asked for is kept. Read live: the fetch above may have taken a
+      // moment, and a pause pressed meanwhile must win.
+      if (useApp.getState().paused) return;
       element.play().then(
         () => undefined,
         () => {
           // Autoplay and unreadable files both land here; the bar says so instead
           // of looking like a click that did nothing.
-          setError(true);
-          setPaused(true);
+          if (alive) {
+            setError(true);
+            setPaused(true);
+          }
         },
       );
-    }
+    };
+    void start();
     return () => {
+      alive = false;
       element.pause();
       element.removeAttribute("src");
     };
@@ -163,18 +186,26 @@ export default function PlayerBar() {
     setLyrics("");
     if (!playing) return;
     let alive = true;
-    api
-      .libraryLyrics(playing.id)
-      .then((text) => {
-        if (alive) setLyrics(text);
-      })
-      .catch(() => undefined);
-    api
-      .libraryCover(playing.id)
-      .then((value) => {
-        if (alive) setCover(value);
-      })
-      .catch(() => undefined);
+    // A catalogue row has no file to read: its picture came with the search
+    // response, and its words are not on disk either.
+    if (playing.cover) {
+      setCover(playing.cover);
+    } else if (playing.id > 0) {
+      api
+        .libraryCover(playing.id)
+        .then((value) => {
+          if (alive) setCover(value);
+        })
+        .catch(() => undefined);
+    }
+    if (playing.id > 0) {
+      api
+        .libraryLyrics(playing.id)
+        .then((text) => {
+          if (alive) setLyrics(text);
+        })
+        .catch(() => undefined);
+    }
     return () => {
       alive = false;
     };
