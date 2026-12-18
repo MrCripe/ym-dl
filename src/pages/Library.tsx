@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createPortal } from "react-dom";
 import {
   api,
@@ -233,13 +232,13 @@ export default function Library() {
     }
   };
 
-  /// Shows the file in the system file manager, selected.
+  /// Shows the file in the file manager, or opens the folder that holds it.
   const reveal = async (track: LibraryTrack) => {
     try {
-      await revealItemInDir(track.path);
+      await api.revealInFolder(track.path);
     } catch (error) {
-      // The plugin rejects with a string, not an Error: `error.message` would
-      // put "undefined" in the toast.
+      // A rejected command hands over a string, not an Error: `error.message`
+      // would put "undefined" in the toast.
       toast(String(error), "error");
     }
   };

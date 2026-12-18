@@ -361,6 +361,11 @@ export const api = {
   updates: () => call<UpdateEntry[]>("check_updates"),
   environment: () => call<EnvironmentInfo>("environment"),
   openDownloadDir: () => call<void>("open_download_dir"),
+  /// Opens the file manager on the folder that holds the file, and falls back to
+  /// the folder itself when the desktop cannot select a single file.
+  revealInFolder: (path: string) => call<void>("reveal_in_folder", { path }),
+  /// The whole file of one track, for playback from memory.
+  trackAudio: (path: string) => call<ArrayBuffer>("track_audio", { path }),
   /// The account only: no lossless probe, so no extra round trips at startup.
   accountInfo: () => call<AccountInfo>("account_info"),
   probeLossless: () => call<AccountInfo>("probe_lossless"),

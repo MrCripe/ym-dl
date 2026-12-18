@@ -907,6 +907,56 @@ pub async fn open_download_dir(state: State<'_, AppState>) -> Result<(), String>
         .map_err(|error| format!("не удалось открыть папку {}: {error}", dir.display()))
 }
 
+/// Shows a file in the file manager, and opens its folder when the desktop
+/// cannot select a single file.
+///
+/// The opener plugin asks `org.freedesktop.FileManager1` to select the item and
+/// then the OpenURI portal to open the item's URI; both need a file manager that
+/// implements them. On a desktop without one the call fails, and the UI used to
+/// show the plugin's English error instead of the folder the file is in, so the
+/// parent folder is opened here before giving up.
+#[tauri::command]
+pub async fn reveal_in_folder(path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(path);
+    if !path.exists() {
+        return Err(format!("файла больше нет: {}", path.display()));
+    }
+    if tauri_plugin_opener::reveal_item_in_dir(&path).is_ok() {
+        return Ok(());
+    }
+    // A path without a parent is a filesystem root: there is no folder to open.
+    let dir = path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or(path);
+    tauri_plugin_opener::open_path(&dir, None::<&str>)
+        .map_err(|error| format!("не удалось открыть папку {}: {error}", dir.display()))
+}
+
+/// The bytes of one track, for the player.
+///
+/// The player streamed these through the asset protocol, and WebKit's own source
+/// stopped asking for the rest a few seconds into the track: the sound stalled
+/// and never reached the end. Handing over the file in one piece costs the memory
+/// of a single track and plays straight through, with seeking that works.
+#[tauri::command]
+pub async fn track_audio(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    let file = std::path::PathBuf::from(&path);
+    // Only the two folders the player ever reads from: a library track lives in
+    // the download folder, a catalogue preview in the app's own one.
+    let downloads = state.settings().target_dir();
+    let previews = crate::config::config_dir().join("preview");
+    if !file.starts_with(&downloads) && !file.starts_with(&previews) {
+        return Err(format!("файл вне папки загрузок: {}", file.display()));
+    }
+    let bytes = std::fs::read(&file)
+        .map_err(|error| format!("не удалось прочитать {}: {error}", file.display()))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[tauri::command]
 pub async fn probe_lossless(state: State<'_, AppState>) -> Result<AccountInfo, String> {
     let client = state.client().map_err(|error| format!("{error:#}"))?;

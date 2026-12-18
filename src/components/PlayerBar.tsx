@@ -16,6 +16,15 @@ function clock(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+/// What kind of audio a path holds, for the blob the player hands the webview.
+function audioMime(path: string): string {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".flac")) return "audio/flac";
+  if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
+  if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
+  return "audio/mpeg";
+}
+
 /**
  * Playback bar.
  *
@@ -79,6 +88,7 @@ export default function PlayerBar() {
     const element = audio.current;
     if (!element || !playing) return;
     let alive = true;
+    let blobUrl = "";
     setError(false);
     setProgress(0);
     // The duration belongs to the previous track until the new one loads.
@@ -100,7 +110,21 @@ export default function PlayerBar() {
         }
       }
       if (!alive) return;
-      element.src = convertFileSrc(file);
+      // The file, not its asset URL: streaming it stalled a few seconds in - the
+      // webview's own source stopped asking for the rest of the track - so the
+      // sound died halfway through. One read per track costs a few dozen
+      // megabytes and plays to the end, with seeking that works.
+      let source = convertFileSrc(file);
+      try {
+        const bytes = await api.trackAudio(file);
+        if (!alive) return;
+        blobUrl = URL.createObjectURL(new Blob([bytes], { type: audioMime(file) }));
+        source = blobUrl;
+      } catch {
+        // Unreadable through the command: the asset protocol still gets a chance,
+        // and the bar reports a failure if that does not work either.
+      }
+      element.src = source;
       // Starting a track is an explicit click on its row, so it plays; a pause
       // the user asked for is kept. Read live: the fetch above may have taken a
       // moment, and a pause pressed meanwhile must win.
@@ -122,6 +146,9 @@ export default function PlayerBar() {
       alive = false;
       element.pause();
       element.removeAttribute("src");
+      // The blob is the only reference to that track's bytes: without this the
+      // memory of every played file stays alive until the window closes.
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
     // `paused` is read above but must not restart the track when it changes, so
     // it is deliberately left out: a pause is handled by the audio element.

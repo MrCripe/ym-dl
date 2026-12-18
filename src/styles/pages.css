@@ -1210,6 +1210,14 @@
   padding: 10px 14px;
   border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 40%, transparent);
   transition: background-color var(--dur-short2) var(--ease-standard);
+  /* A library is thousands of rows and none of them are virtualised: the webview
+     lays out and paints every one. Skipping the off-screen ones is the difference
+     between a smooth scroll and a slideshow, and the declared height keeps the
+     scrollbar honest while they are skipped. */
+  content-visibility: auto;
+  /* The size is the content box, so the padding and the border stay outside it:
+     44px is the cover, and 44 + 10 + 10 + 1 is the 65px row. */
+  contain-intrinsic-size: auto 44px;
 }
 
 .library-row:last-child {

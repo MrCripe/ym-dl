@@ -222,6 +222,8 @@ pub fn run() {
             commands::check_updates,
             commands::environment,
             commands::open_download_dir,
+            commands::reveal_in_folder,
+            commands::track_audio,
             commands::probe_lossless,
             commands::library_list,
             commands::library_update,

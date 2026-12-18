@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ym-dl",
-  "version": "1.4.6",
+  "version": "1.5.1",
   "identifier": "dev.ymdl.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -46,6 +46,7 @@
       "nsis",
       "deb",
       "appimage",
+      "pacman",
       "app",
       "dmg"
     ],
@@ -58,9 +59,36 @@
     ],
     "shortDescription": "Загрузчик Яндекс.Музыки",
     "longDescription": "Скачивание треков, альбомов, плейлистов и любимых песен с Яндекс.Музыки в FLAC.",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "category": "Music",
+    "homepage": "https://github.com/MrCripe/ym-dl",
     "linux": {
       "deb": {
-        "depends": []
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "gstreamer1.0-libav"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      },
+      "pacman": {
+        "pkgname": "ym-dl-bin",
+        "maintainer": "MrCripe",
+        "depends": [
+          "gst-plugins-base",
+          "gst-plugins-good",
+          "gst-plugins-bad",
+          "gst-libav"
+        ],
+        "optdepends": [
+          "gst-plugin-pipewire: вывод звука через PipeWire"
+        ]
       }
     }
   }

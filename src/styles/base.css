@@ -191,7 +191,9 @@ textarea {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 8px 32px 32px;
-  scroll-behavior: smooth;
+  /* Not `smooth`: the page is a list, not a document, and easing turned every
+     scrollTop assignment and keyboard scroll into an animation that trailed
+     behind the input. */
 }
 
 .page-narrow {

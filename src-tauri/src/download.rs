@@ -672,14 +672,11 @@ impl Shared {
             let found = crate::lyrics::yandex_only(&self.client, track, track_id, want_synced).await;
             match found {
                 Some(lyrics) => {
-                    // Embedded so the text travels with the file. A sidecar is only
-                    // written when the text really carries timestamps: a `.lrc`
-                    // without them is worse than none, players show an empty pane.
-                    // The file-only mode always writes the sidecar, timed or
-                    // not: a plain text in a .lrc is what many players read, and
-                    // dropping it would leave the track with no words at all.
+                    // Embedded so the text travels with the file. Only the file
+                    // mode writes a sidecar: with the timings in the tag, a .lrc
+                    // beside the track was a second copy nobody asked for.
                     let file_only = self.settings.lyrics_format == "lrc-file";
-                    if lyrics.synced || file_only {
+                    if file_only {
                         let sidecar = path.with_extension("lrc");
                         if let Err(error) = std::fs::write(&sidecar, &lyrics.text) {
                             self.log(
@@ -1704,7 +1701,7 @@ impl Job {
                         continue;
                     };
                     let file_only = shared.settings.lyrics_format == "lrc-file";
-                    if lyrics.synced || file_only {
+                    if file_only {
                         let sidecar = path.with_extension("lrc");
                         if std::fs::write(&sidecar, &lyrics.text).is_err() {
                             shared.log(

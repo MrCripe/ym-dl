@@ -69,12 +69,20 @@ export default function LyricsView({
     return index;
   }, [lines, time, offset]);
 
-  // Keep the current line in the middle of the pane. `block: "center"` on the
-  // element itself keeps this from scrolling the page behind it.
+  // Keep the current line in the middle of the pane. The pane is scrolled, not
+  // the element: `scrollIntoView` walks up the ancestors and took the whole track
+  // screen with it, which pushed the close button out of the window.
   useEffect(() => {
     if (active < 0) return;
-    const element = listRef.current?.querySelector<HTMLElement>("[data-active=true]");
-    element?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const pane = listRef.current;
+    const element = pane?.querySelector<HTMLElement>("[data-active=true]");
+    if (!pane || !element) return;
+    const offset =
+      element.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+    pane.scrollTo({
+      top: offset - pane.clientHeight / 2 + element.clientHeight / 2,
+      behavior: "smooth",
+    });
   }, [active]);
 
   // Nothing to show, and nothing to say about it: the caller owns the layout,
