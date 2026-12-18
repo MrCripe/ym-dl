@@ -561,6 +561,13 @@ export default function Home() {
             })();
           }}
           onQueue={(link) => void addLinks(link)}
+          onSelect={(link) => {
+            // The selection screen is this list: resolving the page fills it
+            // with the page's own tracks, all ticked, and the sheet steps aside
+            // so the list is what the user sees.
+            setSheet(null);
+            void resolve(link);
+          }}
         />
       ) : null}
     </div>

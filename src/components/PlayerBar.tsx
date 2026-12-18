@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { audioEngine } from "../lib/audio";
 import { api } from "../lib/api";
 import { onSeek, useApp } from "../lib/store";
 import { useT } from "../lib/i18n";
 import { Icon, IconButton } from "./ui";
 import LyricsView from "./LyricsView";
 import SeekBar from "./SeekBar";
-import { attach } from "../lib/beat";
+import { attach, setRunning } from "../lib/beat";
 import { growFrom, rememberCoverFrom, takeCover } from "../lib/flip";
 
 /** Seconds as m:ss, for the player bar. */
@@ -16,27 +16,21 @@ function clock(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-/// What kind of audio a path holds, for the blob the player hands the webview.
-function audioMime(path: string): string {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".flac")) return "audio/flac";
-  if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
-  if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
-  return "audio/mpeg";
-}
-
 /**
  * Playback bar.
  *
- * The file is served through Tauri's asset protocol rather than a blob: a FLAC
- * track is tens of megabytes, and `convertFileSrc` lets the webview stream it
- * with range requests instead of reading the whole thing into memory.
+ * The track is read whole through the `track_audio` command and decoded into an
+ * audio buffer, which is what `lib/audio.ts` plays. Nothing here streams: the
+ * webview's own media pipeline is what stopped a few megabytes into a lossless
+ * track, and a decoded buffer has no stream to cut.
  */
 export default function PlayerBar() {
   const t = useT();
   const playing = useApp((state) => state.playing);
   const setPlaying = useApp((state) => state.setPlaying);
-  const audio = useRef<HTMLAudioElement | null>(null);
+  // The sound comes out of Web Audio, not out of a media element; one engine
+  // serves every track for as long as the bar is on screen.
+  const engine = audioEngine();
   // The picture the full-screen player grows from.
   const coverRef = useRef<HTMLButtonElement | null>(null);
   // The clock lives in the store: the full-screen player and the lyrics read the
@@ -84,11 +78,33 @@ export default function PlayerBar() {
   const canNext = useApp((state) => state.canNext());
   const [error, setError] = useState(false);
 
+  // The engine reports the playhead and the end of a track; the bar turns those
+  // into the store values and into the next track. No dependency list on
+  // purpose: these handlers close over `canNext` and `repeat`, and a stale pair
+  // would send the player to the wrong track.
   useEffect(() => {
-    const element = audio.current;
-    if (!element || !playing) return;
+    engine.events = {
+      onProgress: setProgress,
+      onDuration: setDuration,
+      onEnded: () => {
+        // Repeat keeps the list going from its first track; without it the
+        // player stops, which is what a plain player does.
+        if (canNext || repeat) {
+          playNext();
+        } else {
+          setPaused(true);
+        }
+      },
+      onError: () => {
+        setError(true);
+        setPaused(true);
+      },
+    };
+  });
+
+  useEffect(() => {
+    if (!playing) return;
     let alive = true;
-    let blobUrl = "";
     setError(false);
     setProgress(0);
     // The duration belongs to the previous track until the new one loads.
@@ -110,60 +126,38 @@ export default function PlayerBar() {
         }
       }
       if (!alive) return;
-      // The file, not its asset URL: streaming it stalled a few seconds in - the
-      // webview's own source stopped asking for the rest of the track - so the
-      // sound died halfway through. One read per track costs a few dozen
-      // megabytes and plays to the end, with seeking that works.
-      let source = convertFileSrc(file);
+      // The bytes of one track, decoded inside the webview: the engine plays the
+      // buffer, and a buffer cannot stall the way a live stream did.
+      let bytes: ArrayBuffer;
       try {
-        const bytes = await api.trackAudio(file);
-        if (!alive) return;
-        blobUrl = URL.createObjectURL(new Blob([bytes], { type: audioMime(file) }));
-        source = blobUrl;
-      } catch {
-        // Unreadable through the command: the asset protocol still gets a chance,
-        // and the bar reports a failure if that does not work either.
+        bytes = await api.trackAudio(file);
+      } catch (error) {
+        if (alive) {
+          setError(true);
+          setPaused(true);
+        }
+        return;
       }
-      element.src = source;
+      if (!alive) return;
+      if (!(await engine.load(bytes)) || !alive) return;
       // Starting a track is an explicit click on its row, so it plays; a pause
-      // the user asked for is kept. Read live: the fetch above may have taken a
+      // the user asked for is kept. Read live: the decode above may have taken a
       // moment, and a pause pressed meanwhile must win.
       if (useApp.getState().paused) return;
-      element.play().then(
-        () => undefined,
-        () => {
-          // Autoplay and unreadable files both land here; the bar says so instead
-          // of looking like a click that did nothing.
-          if (alive) {
-            setError(true);
-            setPaused(true);
-          }
-        },
-      );
+      engine.play();
     };
     void start();
     return () => {
       alive = false;
-      element.pause();
-      element.removeAttribute("src");
-      // The blob is the only reference to that track's bytes: without this the
-      // memory of every played file stays alive until the window closes.
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      engine.stop();
     };
     // `paused` is read above but must not restart the track when it changes, so
-    // it is deliberately left out: a pause is handled by the audio element.
-  }, [playing, playNonce]);
+    // it is deliberately left out: a pause is handled by the engine.
+  }, [engine, playing, playNonce]);
 
-  // The analyser sits on the same element the sound comes out of, so the
-  // backdrop moves with the real audio and not with a guess from the clock.
-  // The element only exists while something is playing: the bar renders nothing
-  // otherwise. Attaching on the track change is what wires the new element, and
-  // `attach` remembers the pairing so a re-render does not try to wire it twice.
-  useEffect(() => {
-    const audioElement = audio.current;
-    if (!audioElement) return;
-    return attach(audioElement);
-  }, [playing]);
+  // The analyser sits on the same graph the sound comes out of, so the backdrop
+  // moves with the real audio and not with a guess from the clock.
+  useEffect(() => attach(engine.analyser), [engine]);
 
   // The track changed by stepping: the names come in from the side it came
   // from, so "next" and "previous" read as directions.
@@ -191,19 +185,17 @@ export default function PlayerBar() {
     growFrom(coverRef.current, takeCover(), 380);
   }, [nowPlaying]);
 
-  // A seek asked for anywhere else lands on the element here, which owns it.
+  // A seek asked for anywhere else lands on the engine here, which owns it.
   useEffect(() => onSeek((seconds) => {
-    const element = audio.current;
-    if (!element) return;
-    element.currentTime = seconds;
+    engine.seek(seconds);
     setProgress(seconds);
-  }), [setProgress]);
+  }), [engine, setProgress]);
 
-  // The element follows the stored level, including after a track change: a new
-  // source resets `volume` to the element default.
+  // The graph follows the stored level, including after a track change: a new
+  // context starts at its own default.
   useEffect(() => {
-    if (audio.current) audio.current.volume = volume;
-  }, [volume, playing, playNonce]);
+    engine.volume = volume;
+  }, [engine, volume, playing, playNonce]);
 
   // The cover is read from the file once per track. The picture is embedded in
   // the tag block, so there is nothing to fetch over the network.
@@ -242,24 +234,20 @@ export default function PlayerBar() {
   // Without it a pause asked for anywhere else - the row, the track page, the
   // full-screen player - only changed the icon while the audio kept playing.
   useEffect(() => {
-    const element = audio.current;
-    if (!element || !playing) return;
+    if (!playing) return;
     if (paused) {
-      element.pause();
-    } else if (element.paused) {
-      void element.play().catch(() => setError(true));
+      engine.pause();
+    } else {
+      engine.play();
     }
-  }, [paused, playing, playNonce]);
+    setRunning(!paused);
+  }, [engine, paused, playing, playNonce]);
 
   const toggle = () => setPaused(!paused);
 
   /** Moves the playhead, keeping it inside the track. */
   const nudge = (seconds: number) => {
-    const element = audio.current;
-    if (!element) return;
-    const limit = element.duration || 0;
-    element.currentTime = Math.min(Math.max(element.currentTime + seconds, 0), limit);
-    setProgress(element.currentTime);
+    engine.seek(engine.position + seconds);
   };
 
   // Keyboard control, the way every desktop player has it. The handler ignores
@@ -418,28 +406,6 @@ export default function PlayerBar() {
       </div>
 
       <div className="player-bar animate-in">
-        {/* A cross-origin media element feeds the analyser silence, and the
-            asset protocol already answers with the app's origin in
-            Access-Control-Allow-Origin, so asking for a CORS load is what makes
-            the beat backdrop hear the track. */}
-        <audio
-          crossOrigin="anonymous"
-          ref={audio}
-          onTimeUpdate={(event) => setProgress(event.currentTarget.currentTime)}
-          onLoadedMetadata={(event) => setDuration(event.currentTarget.duration || 0)}
-          // The next track starts on its own; at the end of the list the player
-          // just stops, which is what a plain player does.
-          onEnded={() => {
-            // Repeat keeps the list going from its first track; without it the
-            // player stops, which is what a plain player does.
-            if (canNext || repeat) {
-              playNext();
-            } else {
-              setPaused(true);
-            }
-          }}
-          onError={() => setError(true)}
-        />
         <button
           ref={coverRef}
           type="button"

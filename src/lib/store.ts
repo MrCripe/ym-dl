@@ -102,7 +102,7 @@ type State = {
   playLength: number;
   setPlayTime: (seconds: number) => void;
   setPlayLength: (seconds: number) => void;
-  /// Jumps to a moment, if the audio element is listening.
+  /// Jumps to a moment, if the player is listening.
   seekTo: (seconds: number) => void;
   /// Whether the lyrics pane under the bar is open.
   lyricsOpen: boolean;
@@ -221,9 +221,9 @@ function storedVolume(): number {
   }
 }
 
-/// The last seek request, and who is listening for it. The audio element lives
-/// in the bar, so a slider in another component asks through here instead of
-/// reaching into it.
+/// The last seek request, and who is listening for it. The player lives in the
+/// bar, so a slider in another component asks through here instead of reaching
+/// into it.
 const seekListeners = new Set<(seconds: number) => void>();
 
 /// Subscribes to seek requests; returns the unsubscribe.

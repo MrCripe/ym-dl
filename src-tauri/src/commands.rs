@@ -484,69 +484,66 @@ pub async fn catalog_page(
             // Ten popular tracks, which is what the reference client shows
             // before "all tracks". Their own covers are the album covers, so
             // each row carries a picture of the release it belongs to.
-            let mut tracks = Vec::new();
-            if let Ok(found) = found_tracks {
-                for track in &found {
-                    let uri = track
+            let found = found_tracks.unwrap_or_default();
+            let uris: Vec<Option<String>> = found
+                .iter()
+                .map(|track| {
+                    track
                         .albums
                         .first()
                         .and_then(|album| album.cover_uri.clone())
-                        .or_else(|| track.cover_uri.clone());
-                    let own = match uri {
-                        Some(uri) if tracks.len() < 6 => client
-                            .cover(&uri, "200x200")
-                            .await
-                            .ok()
-                            .map(|bytes| crate::image::data_url(&bytes)),
-                        _ => cover.clone(),
-                    };
-                    if let Some(row) = page_track(track, own, "") {
-                        tracks.push(row);
-                    }
+                        .or_else(|| track.cover_uri.clone())
+                })
+                .collect();
+            let pictures = cover_batch(&client, &uris, "200x200").await;
+            let mut tracks = Vec::new();
+            for (index, track) in found.iter().enumerate() {
+                // A row whose own picture did not arrive falls back to the
+                // artist: a name with no square reads as a broken page.
+                let own = pictures[index].clone().or_else(|| cover.clone());
+                if let Some(row) = page_track(track, own, "") {
+                    tracks.push(row);
                 }
             }
             // Some artists have no picture of their own at all. The cover of
             // their best-known release is what the catalogue shows in that case,
             // and an empty circle reads as a broken image instead.
             let cover = cover.or_else(|| tracks.first().and_then(|row| row.cover.clone()));
-            let mut albums = Vec::new();
-            if let Ok(found) = found_albums {
-                for album in found.albums.into_iter().take(12) {
-                    let Some(album_id) = api::value_to_id(&album.id) else {
-                        continue;
-                    };
-                    // The first six covers are fetched: a shelf of grey squares is
-                    // what makes an artist page look unfinished, and the rest of
-                    // the row is behind a scroll anyway.
-                    let uri = album
+            let found = found_albums.map(|found| found.albums).unwrap_or_default();
+            let releases: Vec<_> = found.into_iter().take(12).collect();
+            let uris: Vec<Option<String>> = releases
+                .iter()
+                .map(|album| {
+                    album
                         .cover
                         .as_ref()
                         .and_then(|cover| cover.uri.clone())
-                        .or_else(|| album.cover_uri.clone());
-                    let cover = match uri.as_deref() {
-                        Some(uri) if albums.len() < 6 => client
-                            .cover(uri, "200x200")
-                            .await
-                            .ok()
-                            .map(|bytes| crate::image::data_url(&bytes)),
-                        _ => None,
-                    };
-                    if cover.is_none() {
-                        crate::startup_log::write(&format!(
-                            "у релиза {album_id} нет обложки: ни cover, ни coverUri"
-                        ));
-                    }
-                    albums.push(SearchCard {
-                        title: album.title.clone(),
-                        subtitle: album
-                            .year
-                            .map(|year| year.to_string())
-                            .unwrap_or_default(),
-                        cover,
-                        link: format!("https://music.yandex.ru/album/{album_id}"),
-                        round: false,
-                    });
+                        .or_else(|| album.cover_uri.clone())
+                })
+                .collect();
+            let pictures = cover_batch(&client, &uris, "200x200").await;
+            let mut albums = Vec::new();
+            for (index, album) in releases.iter().enumerate() {
+                let Some(album_id) = api::value_to_id(&album.id) else {
+                    continue;
+                };
+                // Nothing to fetch is worth a line: a grey square on the shelf
+                // is otherwise a mystery.
+                if uris[index].is_none() {
+                    startup_log::write(&format!(
+                        "у релиза {album_id} нет обложки: ни cover, ни coverUri"
+                    ));
                 }
+                albums.push(SearchCard {
+                    title: album.title.clone(),
+                    subtitle: album
+                        .year
+                        .map(|year| year.to_string())
+                        .unwrap_or_default(),
+                    cover: pictures[index].clone(),
+                    link: format!("https://music.yandex.ru/album/{album_id}"),
+                    round: false,
+                });
             }
             Ok(CatalogPage {
                 kind: "artist".into(),
@@ -603,6 +600,32 @@ pub async fn catalog_page(
             })
         }
     }
+}
+
+/// One picture per address, all at once.
+///
+/// A catalogue page is a dozen rows and every row carries a picture: fetched in
+/// turn they cost a round trip each, which is the pause between the click and
+/// the page. A failed address stays empty here, and the caller decides what to
+/// show in its place.
+async fn cover_batch(client: &Client, uris: &[Option<String>], size: &str) -> Vec<Option<String>> {
+    let mut set = tokio::task::JoinSet::new();
+    for (index, uri) in uris.iter().enumerate() {
+        let Some(uri) = uri.clone() else { continue };
+        let client = client.clone();
+        let size = size.to_string();
+        set.spawn(async move {
+            let bytes = client.cover(&uri, &size).await.ok()?;
+            Some((index, crate::image::data_url(&bytes)))
+        });
+    }
+    let mut found: Vec<Option<String>> = vec![None; uris.len()];
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Some((index, picture))) = joined {
+            found[index] = Some(picture);
+        }
+    }
+    found
 }
 
 /// One track of a catalogue page, with the picture the row shows.

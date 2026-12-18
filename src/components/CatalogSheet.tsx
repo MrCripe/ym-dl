@@ -40,6 +40,7 @@ export default function CatalogSheet({
   onClose,
   onDownload,
   onQueue,
+  onSelect,
 }: {
   kind: string;
   id: string;
@@ -47,6 +48,9 @@ export default function CatalogSheet({
   /// Downloads what the page holds: the album, the artist's tracks, one track.
   onDownload: (link: string) => void;
   onQueue: (link: string) => void;
+  /// Opens the page as the selectable list: the albums and the artist pages
+  /// hold more tracks than anyone downloads in one go.
+  onSelect: (link: string) => void;
 }) {
   const t = useT();
   const toast = useApp((state) => state.toast);
@@ -168,6 +172,14 @@ export default function CatalogSheet({
                   >
                     {t("sheet.toQueue")}
                   </Button>
+                  <Button
+                    variant="tonal"
+                    icon="task_alt"
+                    disabled={!rows.length}
+                    onClick={() => onSelect(link)}
+                  >
+                    {t("sheet.pick")}
+                  </Button>
                   <IconButton
                     icon="open_in_new"
                     label={t("sheet.openSite")}
@@ -222,6 +234,12 @@ export default function CatalogSheet({
                       <span className="truncate md-body-sm muted">{track.artist}</span>
                     </div>
                     <span className="lib-duration">{clock(track.durationMs)}</span>
+                    <IconButton
+                      icon="download"
+                      size="small"
+                      label={t("sheet.downloadTrack")}
+                      onClick={() => onDownload(track.link)}
+                    />
                     <IconButton
                       icon="queue_music"
                       size="small"

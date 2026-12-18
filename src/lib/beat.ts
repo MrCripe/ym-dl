@@ -17,80 +17,33 @@ export type BeatLevels = {
 
 export const levels: BeatLevels = { bass: 0, mid: 0, high: 0, kick: 0 };
 
-let context: AudioContext | null = null;
 let analyser: AnalyserNode | null = null;
-let element: HTMLAudioElement | null = null;
-/// The element already wired into the graph. `createMediaElementSource` refuses
-/// a second node for the same element, and the player builds a fresh element
-/// whenever playback stops, so the pairing has to be remembered.
-let wired: HTMLAudioElement | null = null;
-/// The nodes of the element that is currently wired, so they can be released
-/// when the player builds a new element.
-let live: { source: MediaElementAudioSourceNode; node: AnalyserNode } | null = null;
 let data: Uint8Array<ArrayBuffer> | null = null;
 let average = 0;
+let running = false;
 
-/// Starts analysing `audio`. Returns the detach function.
-///
-/// A `MediaElementAudioSourceNode` can only be created once per element and it
-/// reroutes the sound through the graph, so the node is connected to the
-/// destination as well: forgetting that would turn playback silent.
-export function attach(audio: HTMLAudioElement): () => void {
-  element = audio;
-  if (wired === audio) return () => undefined;
-  // The previous element is gone once a new one arrives, so its nodes are
-  // released here and not on unmount: disconnecting the element that is still
-  // playing cuts the sound off, and a second `createMediaElementSource` for the
-  // same element throws, leaving playback silent for good.
-  if (live) {
-    live.source.disconnect();
-    live.node.disconnect();
-    live = null;
-  }
-  let source: MediaElementAudioSourceNode | null = null;
-  let node: AnalyserNode | null = null;
-  try {
-    context = context ?? new AudioContext();
-    // A context created before any user gesture starts suspended, and a suspended
-    // graph is silence: the sound only moves through it. Resuming here means the
-    // first click on play is enough, without waiting for the full-screen player
-    // to open and run its animation frame.
-    if (context.state === "suspended") void context.resume().catch(() => undefined);
-    // A fresh node per element: the previous one stays connected to its own
-    // element, which is gone once the player unmounts.
-    source = context.createMediaElementSource(audio);
-    node = context.createAnalyser();
-    analyser = node;
-    // 1024 bins over 22 kHz: fine enough that bass, mids and treble are
-    // separate, coarse enough to run at 60 frames a second.
-    node.fftSize = 1024;
-    node.smoothingTimeConstant = 0.72;
-    source.connect(node);
-    // The sound has to reach the speakers: a source node connected only to the
-    // analyser plays nothing at all.
-    node.connect(context.destination);
-    data = new Uint8Array(node.frequencyBinCount);
-    wired = audio;
-    live = { source, node };
-  } catch {
-    // A webview that refuses Web Audio is not a reason to lose playback: the
-    // page keeps its cover, just without the pulse.
-    analyser = null;
-  }
-  // The graph stays connected for as long as the element lives: a track change
-  // re-runs the effect, and disconnecting here silenced the next track.
+/// Reads from the analyser the player already runs its sound through. The graph
+/// belongs to the player: attaching here only takes a reference, so a track
+/// change cannot silence anything and a second call for the same node is free.
+/// A player without Web Audio has no analyser, and the backdrop stays still.
+export function attach(node: AnalyserNode | null): () => void {
+  if (!node) return () => undefined;
+  analyser = node;
+  data = new Uint8Array(node.frequencyBinCount);
   return () => {
-    element = null;
+    if (analyser === node) analyser = null;
   };
+}
+
+/// Whether sound is moving: a paused track settles instead of freezing mid-pulse.
+export function setRunning(value: boolean): void {
+  running = value;
 }
 
 /// Samples the analyser and updates `levels`. Called from an animation frame.
 export function sample(): void {
-  if (!analyser || !data || !element) return;
-  if (context && context.state === "suspended") void context.resume().catch(() => undefined);
-  if (element.paused) {
-    // A paused track keeps its last reading, dimmed: the backdrop settles instead
-    // of freezing mid-pulse.
+  if (!analyser || !data) return;
+  if (!running) {
     levels.bass *= 0.9;
     levels.mid *= 0.9;
     levels.high *= 0.9;
