@@ -84,6 +84,57 @@ pub fn profile_dir() -> Option<PathBuf> {
     PROFILE_DIR.get().cloned()
 }
 
+/// WebKitGTK keeps a page's updates near 60 FPS unless its own feature flag is
+/// cleared, which on a 120 Hz display reads as a steady stutter. The flag is not
+/// part of the typed settings binding, so it is looked up in the raw list and
+/// switched off there. An older WebKit without the flag keeps its default.
+#[cfg(target_os = "linux")]
+fn lift_60fps_cap(window: &tauri::WebviewWindow) {
+    use webkit2gtk::glib::translate::ToGlibPtr;
+    use webkit2gtk::WebViewExt;
+
+    const FEATURE: &[u8] = b"PreferPageRenderingUpdatesNear60FPS";
+
+    let applied = window.with_webview(|platform| {
+        let Some(settings) = platform.inner().settings() else {
+            startup_log::write("кадры: у окна нет настроек WebKit");
+            return;
+        };
+        // SAFETY: every pointer comes from WebKit; the list is released once and
+        // the settings object is borrowed from the live web view.
+        unsafe {
+            let list = webkit2gtk::ffi::webkit_settings_get_all_features();
+            if list.is_null() {
+                startup_log::write("кадры: WebKit не вернул список возможностей");
+                return;
+            }
+            let mut cleared = false;
+            for index in 0..webkit2gtk::ffi::webkit_feature_list_get_length(list) {
+                let feature = webkit2gtk::ffi::webkit_feature_list_get(list, index);
+                if feature.is_null() {
+                    continue;
+                }
+                let identifier = webkit2gtk::ffi::webkit_feature_get_identifier(feature);
+                if identifier.is_null() || std::ffi::CStr::from_ptr(identifier).to_bytes() != FEATURE {
+                    continue;
+                }
+                let raw: *mut webkit2gtk::ffi::WebKitSettings = settings.to_glib_none().0;
+                webkit2gtk::ffi::webkit_settings_set_feature_enabled(raw, feature, 0);
+                cleared = true;
+            }
+            webkit2gtk::ffi::webkit_feature_list_unref(list);
+            startup_log::write(if cleared {
+                "кадры: ограничение 60 FPS в WebKit снято"
+            } else {
+                "кадры: WebKit не знает PreferPageRenderingUpdatesNear60FPS"
+            });
+        }
+    });
+    if let Err(error) = applied {
+        startup_log::write(&format!("кадры: до окна не добраться: {error}"));
+    }
+}
+
 /// Builds the single app window.
 ///
 /// WebView2 keeps its profile in a user-data folder and refuses to start when
@@ -129,6 +180,8 @@ fn create_window(app: &tauri::App, theme: &str) -> Result<(), String> {
         {
             Ok(window) => {
                 startup_log::write("window created");
+                #[cfg(target_os = "linux")]
+                lift_60fps_cap(&window);
                 let _ = PROFILE_DIR.set(data_dir.clone());
                 // The OS preference is only readable once the window exists. Doing
                 // it here, before the first show, keeps a dark desktop from getting
@@ -158,6 +211,15 @@ fn create_window(app: &tauri::App, theme: &str) -> Result<(), String> {
 
 pub fn run() {
     startup_log::write("--- start ---");
+    // The GDK GL renderer holds the GTK3 surface at 60 fps on this stack
+    // even when WebKit may go above it; with GL off the window follows the
+    // display, and a 120 Hz screen really gets 120 frames. The toolkit reads
+    // this before it starts, so it has to be set here, at the top of the
+    // process. An explicit value from the outside wins.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("GDK_GL").is_none() {
+        std::env::set_var("GDK_GL", "disable");
+    }
     // Before anything is read: after an in-app update the binary lives in a new
     // folder, and this is what brings the old settings and token across.
     config::adopt_previous_data_dir();

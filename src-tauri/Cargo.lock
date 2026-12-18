@@ -6039,6 +6039,8 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tokio",
+ "webkit2gtk",
+ "webkit2gtk-sys",
 ]
 
 [[package]]

@@ -63,6 +63,15 @@ mp3lame-encoder = "0.3"
 # Windows nor Linux needs a system package.
 rusqlite = { version = "0.32", features = ["bundled"] }
 
+# WebKitGTK keeps page updates near 60 FPS unless its own feature flag is
+# cleared, and that flag only exists in the raw feature list (2.42+), which
+# the typed bindings do not expose. Linux-only: WebView2 already follows the
+# display refresh rate.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"
+# The feature list and its toggles are bound only in the *-sys crate here.
+webkit2gtk-sys = { version = "3", features = ["v2_42"] }
+
 [profile.release]
 codegen-units = 1
 lto = true
