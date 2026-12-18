@@ -194,6 +194,47 @@ jobs:
           tar -czf "ym-dl_${version}_linux-portable.tar.gz" -C "$stage" .
           gh release upload "$TAG" "ym-dl_${version}_linux-portable.tar.gz" --clobber
 
+      # Tauri prepares the pacman sources here - an archive, a PKGBUILD and
+      # .SRCINFO - but cannot build the package itself: makepkg only exists on
+      # Arch. The archive goes to the arch job below, which turns it into a
+      # .pkg.tar.zst with a real makepkg.
+      - name: Keep the pacman sources
+        if: matrix.platform == 'ubuntu-22.04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacman-sources
+          path: src-tauri/target/release/bundle/pacman/
+          if-no-files-found: error
+
+  # An Arch package cannot be built on an Ubuntu runner: makepkg exists only on
+  # Arch. The build job leaves the sources behind, and this job turns them into
+  # a real .pkg.tar.zst inside a container of the distribution it is for.
+  #
+  # No other job waits for this one: if the container cannot reach the mirrors,
+  # the release is still published, only without the Arch package.
+  arch:
+    needs: build
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pacman-sources
+          path: pacman
+      - name: Build and upload the package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          pacman -Sy --noconfirm --needed github-cli
+          # makepkg refuses to run as root, and a container starts as root.
+          useradd -m builder
+          chown -R builder pacman
+          su builder -c 'cd pacman && makepkg --noconfirm --force'
+          # --repo: the container has no checkout, so gh must be told where the
+          # release lives.
+          gh release upload "$TAG" pacman/ym-dl-bin-*.pkg.tar.zst --clobber --repo "$GITHUB_REPOSITORY"
+
   # The updater checks a download against the signature embedded in latest.json,
   # so the separate .sig files are only noise on the release page. They are
   # removed once, after every platform has uploaded: a step inside a build job
@@ -207,6 +248,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          gh release view "$TAG" --json assets --jq '.assets[].name' \
+          gh release view "$TAG" --json assets --jq '.assets[].name' --repo "$GITHUB_REPOSITORY" \
             | grep -E '\.sig$' \
-            | while read -r name; do gh release delete-asset "$TAG" "$name" --yes || true; done || true
+            | while read -r name; do gh release delete-asset "$TAG" "$name" --yes --repo "$GITHUB_REPOSITORY" || true; done || true
