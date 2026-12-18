@@ -944,15 +944,31 @@ pub async fn track_audio(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
-    let file = std::path::PathBuf::from(&path);
+    let requested = std::path::PathBuf::from(&path);
+    // The prefix check compares components without touching the disk, so a path
+    // with a parent step inside the folder still lands outside it: refused here.
+    if requested
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(format!("недопустимый путь: {path}"));
+    }
+    let file = tokio::fs::canonicalize(&requested)
+        .await
+        .map_err(|error| format!("не удалось открыть {}: {error}", requested.display()))?;
     // Only the two folders the player ever reads from: a library track lives in
-    // the download folder, a catalogue preview in the app's own one.
+    // the download folder, a catalogue preview in the app own one.
     let downloads = state.settings().target_dir();
+    let downloads = tokio::fs::canonicalize(&downloads).await.unwrap_or(downloads);
     let previews = crate::config::config_dir().join("preview");
+    let previews = tokio::fs::canonicalize(&previews).await.unwrap_or(previews);
     if !file.starts_with(&downloads) && !file.starts_with(&previews) {
         return Err(format!("файл вне папки загрузок: {}", file.display()));
     }
-    let bytes = std::fs::read(&file)
+    // A lossless track is tens of megabytes, and this read must not sit on the
+    // async runtime every other command answers on.
+    let bytes = tokio::fs::read(&file)
+        .await
         .map_err(|error| format!("не удалось прочитать {}: {error}", file.display()))?;
     Ok(tauri::ipc::Response::new(bytes))
 }
